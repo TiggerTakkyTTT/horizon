@@ -1112,7 +1112,9 @@ impl Game<'_> {
                 }
                 // A passenger remains mounted through its death animation,
                 // even after its vehicle stops falling.
-                a.previous = a.position;
+                if !vehicle_is_falling {
+                    a.previous = a.position;
+                }
                 a.previous_yaw = a.yaw;
                 a.first_tick = false;
                 if vehicle_is_falling {
@@ -1166,7 +1168,9 @@ impl Game<'_> {
             let dead_before = dead.len();
             let mut loud = false;
             let a = &mut self.armor_stands[i];
-            a.previous = a.position;
+            if !vehicle_is_falling {
+                a.previous = a.position;
+            }
             a.previous_yaw = a.yaw;
             // aiStep's freezing step (removeFrost) makes the speed instance.
             a.speed_instance = true;
@@ -3545,9 +3549,17 @@ mod postbaseline_lodestone_controls {
             .registry
             .default_state("minecraft:stone")
             .unwrap();
-        for (id, at) in [
-            (71, Vec3::new(8.5, 64.0, 8.5)),
-            (72, Vec3::new(65.5, 64.0, 65.5)),
+        for (id, at, previous) in [
+            (
+                71,
+                Vec3::new(8.5, 64.5, 8.5),
+                Vec3::new(8.5, 64.0, 8.5),
+            ),
+            (
+                72,
+                Vec3::new(65.5, 64.5, 65.5),
+                Vec3::new(65.5, 64.0, 65.5),
+            ),
         ] {
             game.falling.push(crate::game::FallingBlock {
                 attachment_lifetime: Default::default(),
@@ -3557,7 +3569,7 @@ mod postbaseline_lodestone_controls {
                 state: stone,
                 start_pos: BlockPos::new(at.x as i32, at.y as i32, at.z as i32),
                 position: at,
-                previous: at,
+                previous,
                 velocity: Vec3::ZERO,
                 age: 0,
                 no_gravity: false,
@@ -3571,7 +3583,12 @@ mod postbaseline_lodestone_controls {
             });
         }
 
-        let mut healthy = ArmorStand::new(100, Vec3::new(8.5, 64.98, 8.5), 0.0);
+        let falling_block_height = f64::from(0.98_f32);
+        let previous_seat_y = 64.0 + falling_block_height;
+        let current_seat_y = 64.5 + falling_block_height;
+        let previous_seat = Vec3::new(8.5, previous_seat_y, 8.5);
+        let mut healthy = ArmorStand::new(100, Vec3::new(8.5, current_seat_y, 8.5), 0.0);
+        healthy.previous = previous_seat;
         healthy.vehicle = Some(71);
         healthy.velocity = Vec3::new(1.0, 0.0, 0.0);
         healthy.fire_ticks = 1;
@@ -3596,11 +3613,40 @@ mod postbaseline_lodestone_controls {
             Tag::compound([("Air", Tag::Short(200)), ("invulnerable_time", Tag::Int(5))]),
         );
 
-        let mut eligible_dead = ArmorStand::new(101, Vec3::new(8.5, 64.98, 9.5), 0.0);
+        let mut eligible_dead = ArmorStand::new(101, Vec3::new(8.5, current_seat_y, 8.5), 0.0);
+        eligible_dead.previous = previous_seat;
         eligible_dead.vehicle = Some(71);
         eligible_dead.health = 0.0;
         eligible_dead.death_time = 18;
         game.armor_stands.push(eligible_dead);
+
+        let stand_indices = std::collections::HashMap::new();
+        assert_eq!(
+            game.passenger_riding_position(71, None, None, &stand_indices)
+                .unwrap()
+                .y,
+            current_seat_y,
+            "falling-block attachment uses the widened vanilla float height"
+        );
+        assert_eq!(
+            game.passenger_riding_position(100, None, None, &stand_indices)
+                .unwrap()
+                .y,
+            current_seat_y + f64::from(1.975_f32),
+            "a normal armor-stand attachment uses its widened vanilla float height"
+        );
+        let mut small = ArmorStand::new(105, Vec3::ZERO, 0.0);
+        small.vehicle = Some(71);
+        small.small = true;
+        game.armor_stands.push(small);
+        assert_eq!(
+            game.passenger_riding_position(105, None, None, &stand_indices)
+                .unwrap()
+                .y,
+            current_seat_y + f64::from(0.9875_f32),
+            "a small armor-stand attachment uses its widened vanilla float height"
+        );
+        game.armor_stands.pop();
 
         let mut ineligible_dead = ArmorStand::new(102, Vec3::new(65.5, 64.98, 65.5), 0.0);
         ineligible_dead.vehicle = Some(72);
@@ -3630,6 +3676,7 @@ mod postbaseline_lodestone_controls {
             .unwrap();
         assert!(!healthy.first_tick);
         assert_eq!(healthy.position, position, "a rider does not travel itself");
+        assert_eq!(healthy.previous, previous_seat, "the prior seat remains for interpolation");
         assert_eq!(healthy.velocity, Vec3::ZERO);
         assert_eq!(healthy.fire_ticks, 0, "environment tick still runs");
         assert_eq!(
@@ -3650,6 +3697,15 @@ mod postbaseline_lodestone_controls {
                 .unwrap()
                 .death_time,
             19
+        );
+        assert_eq!(
+            game.armor_stands
+                .iter()
+                .find(|stand| stand.id == 101)
+                .unwrap()
+                .previous,
+            previous_seat,
+            "a dying passenger keeps the prior seat for interpolation"
         );
         assert_eq!(
             game.armor_stands

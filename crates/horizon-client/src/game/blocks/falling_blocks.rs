@@ -2,7 +2,7 @@
 //! (`fall_step`) and the item entity it leaves as a drop (`drop_falling_block`, `Entity.spawnAtLocation`).
 use super::*;
 
-const FALLING_BLOCK_PASSENGER_OFFSET: f64 = 0.98;
+const FALLING_BLOCK_PASSENGER_OFFSET: f32 = 0.98;
 
 impl Game<'_> {
     /// A passenger's position on a loaded vehicle. Falling blocks use the
@@ -10,7 +10,7 @@ impl Game<'_> {
     /// entity height as the point for their own passengers.
     pub(super) fn falling_passenger_position(&self, vehicle: u32) -> Option<(Vec3, Vec3)> {
         if let Some(falling) = self.falling.iter().find(|f| f.id == vehicle) {
-            let offset = Vec3::new(0.0, FALLING_BLOCK_PASSENGER_OFFSET, 0.0);
+            let offset = Vec3::new(0.0, f64::from(FALLING_BLOCK_PASSENGER_OFFSET), 0.0);
             return Some((
                 falling.position.add_vector(offset),
                 falling.previous.add_vector(offset),
@@ -20,9 +20,9 @@ impl Game<'_> {
             let height = if stand.marker {
                 0.0
             } else if stand.small {
-                0.9875
+                f64::from(0.9875_f32)
             } else {
-                1.975
+                f64::from(1.975_f32)
             };
             let offset = Vec3::new(0.0, height, 0.0);
             return Some((
@@ -63,7 +63,7 @@ impl Game<'_> {
         let Some(riders) = stand_riders.get(&vehicle) else {
             return;
         };
-        let offset = Vec3::new(0.0, FALLING_BLOCK_PASSENGER_OFFSET, 0.0);
+        let offset = Vec3::new(0.0, f64::from(FALLING_BLOCK_PASSENGER_OFFSET), 0.0);
         let mut moved = Vec::new();
         for rider in riders {
             let Some(stand) = self
