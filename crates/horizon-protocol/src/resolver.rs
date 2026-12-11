@@ -244,6 +244,34 @@ mod tests {
     }
 
     #[test]
+    fn numeric_ipv6_scope_id_does_not_require_interface_lookup() {
+        let (host, port) = crate::servers::parse_address("[fe80::1%7]:25565").unwrap();
+        let resolved = resolve_with(
+            &host,
+            port,
+            |_| panic!("scoped IPv6 literals do not use SRV"),
+            |host, port| {
+                resolve_addresses_with(host, port, |_| {
+                    panic!("numeric scope IDs do not require an interface lookup")
+                })
+            },
+        )
+        .unwrap();
+
+        assert_eq!(resolved.host, "fe80::1%7");
+        assert_eq!(resolved.port, 25565);
+        assert_eq!(
+            resolved.addresses,
+            vec![SocketAddr::V6(SocketAddrV6::new(
+                "fe80::1".parse().unwrap(),
+                25565,
+                0,
+                7,
+            ))]
+        );
+    }
+
+    #[test]
     fn fully_qualified_host_does_not_get_a_second_trailing_dot() {
         resolve_with(
             "play.example.org.",

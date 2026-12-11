@@ -3398,6 +3398,7 @@ dependencies = [
  "idna_adapter",
  "ipconfig",
  "log",
+ "nix",
  "serde_json",
  "sha1",
  "sha2",
@@ -4598,6 +4599,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
