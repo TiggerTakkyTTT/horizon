@@ -1516,6 +1516,19 @@ impl Game<'_> {
         while let Some(t) = pending.next() {
             let restore = self.dim;
             let source = t.source.unwrap_or(restore);
+            let pearl_leaving_end = source == Dim::End
+                && t.dim == Dim::Overworld
+                && t.damage
+                    .is_some_and(|(kind, _)| kind == "minecraft:ender_pearl");
+            if pearl_leaving_end
+                && !self
+                    .lan
+                    .as_ref()
+                    .and_then(|host| host.hub.guest(t.conn))
+                    .is_some_and(|guest| guest.seen_credits)
+            {
+                continue;
+            }
             if self.dim != source && let Err(e) = self.enter_level(source) {
                 log::error!("could not open {}: {e}", source.id());
                 if !self.restore_level_after_teleport(restore) {

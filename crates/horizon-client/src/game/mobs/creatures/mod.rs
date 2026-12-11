@@ -5929,15 +5929,14 @@ impl Game<'_> {
                             .iter()
                             .find(|g| g.conn == conn && g.placed)
                             .map(|g| {
-                                (
-                                    Some(conn),
-                                    Some(g.entity_id),
-                                    g.position,
-                                    Dim::from_id(&g.dimension),
-                                    // A cross-level ServerPlayer may use the pearl while
-                                    // sleeping; vanilla's portal path only requires alive.
-                                    g.health > 0.0 && !g.dead,
-                                )
+                                let owner_dim = Dim::from_id(&g.dimension);
+                                let can_take = g.health > 0.0
+                                    && !g.dead
+                                    && !g.sleeping
+                                    && !(owner_dim == Dim::End
+                                        && self.dim == Dim::Overworld
+                                        && !g.seen_credits);
+                                (Some(conn), Some(g.entity_id), g.position, owner_dim, can_take)
                             })
                             .filter(|(_, _, _, owner_dim, _)| *owner_dim != self.dim)
                     });
@@ -6004,23 +6003,17 @@ impl Game<'_> {
                         if can_take && !cancel {
                             self.spawn_pearl_endermite(from);
                             let conn = conn.expect("cross-level player owner has a connection");
-                            // Vanilla resets the owner's cooldown only when the
-                            // pearl itself arrived with a portal cooldown.
-                            if self
-                                .portals
-                                .entities
-                                .get(&p.id)
-                                .is_some_and(|state| state.cooldown > 0)
-                            {
-                                self.lan
-                                    .as_mut()
-                                    .expect("cross-level pearl owner requires a server")
-                                    .play
-                                    .entry(conn)
-                                    .or_default()
-                                    .portal
-                                    .cooldown = horizon_client::nether_portal::ENTITY_DELAY;
-                            }
+                            // ThrownEnderpearl.onHit: Entity.setPortalCooldown
+                            // uses the player delay even when the pearl itself
+                            // arrived without one.
+                            self.lan
+                                .as_mut()
+                                .expect("cross-level pearl owner requires a server")
+                                .play
+                                .entry(conn)
+                                .or_default()
+                                .portal
+                                .cooldown = crate::game::nether_portal::PLAYER_DELAY;
                             self.level_teleports
                                 .push(crate::game::server_travel::LevelTeleport {
                                     conn,
@@ -6037,6 +6030,8 @@ impl Game<'_> {
                     if can_take && !cancel {
                         self.spawn_pearl_endermite(from);
                         // ServerPlayer.teleport: removeVehicle before the placement.
+                        self.portals.player.cooldown =
+                            crate::game::nether_portal::PLAYER_DELAY;
                         section_steps::teleport_player(self, to);
                         self.hurt_player_by("minecraft:ender_pearl", damage);
                         self.audio.play(
@@ -9809,8 +9804,8 @@ mod tests {
         .unwrap();
         assert_eq!(
             game.lan.as_ref().unwrap().play[&2].portal.cooldown,
-            17,
-            "a pearl without portal cooldown must not reset its owner's cooldown"
+            crate::game::nether_portal::PLAYER_DELAY,
+            "a pearl hit resets its owner's portal cooldown"
         );
         assert_eq!(game.level_teleports.len(), 1);
         assert_eq!(
@@ -9971,7 +9966,7 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
-    fn an_ender_pearl_crosses_a_portal_before_moving_its_owner() {
+    fn an_ender_pearl_moves_an_awake_but_not_sleeping_cross_level_owner() {
         use super::{Game, Hit, Projectile, ProjectileKind, Vec3, Who};
         use crate::game::{Audio, Options, Progress, Settings, load_resources};
         use horizon_client::chunk::Chunk;
@@ -10055,8 +10050,7 @@ mod tests {
             2,
         );
         guest.dimension = "minecraft:the_nether".into();
-        // Cross-level portal travel can wake a sleeping owner, matching vanilla.
-        guest.sleeping = true;
+        guest.sleeping = false;
         guest.placed = true;
         guest.loaded = true;
         let uuid = horizon_client::lan::playerdata::uuid_ints(guest.uuid);
@@ -10144,7 +10138,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             game.lan.as_ref().unwrap().play[&2].portal.cooldown,
-            horizon_client::nether_portal::ENTITY_DELAY,
+            crate::game::nether_portal::PLAYER_DELAY,
             "a pearl with portal cooldown resets its owner's cooldown"
         );
         assert_eq!(game.level_teleports.len(), 1);
@@ -10169,6 +10163,145 @@ mod tests {
             .find(|g| g.conn == 2)
             .unwrap();
         assert_eq!(moved.dimension, "minecraft:overworld");
+
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .update_guest(2, |guest| {
+                guest.dimension = "minecraft:the_nether".into();
+                guest.sleeping = true;
+            })
+            .unwrap();
+        let target = Vec3::new(12.5, 75.0, -3.5);
+        let mut pearl = Projectile::new(ProjectileKind::EnderPearl, target, Some(Who::Player));
+        pearl.guest = Some(2);
+        pearl.owner_uuid = Some(uuid);
+        pearl.previous = target;
+        game.projectile_hit(
+            &pearl,
+            Hit::Block {
+                pos: [12, 75, -3],
+                at: target,
+                face: [0; 3],
+            },
+        )
+        .unwrap();
+        assert!(game.level_teleports.is_empty(), "a sleeping owner stays put");
+        assert_eq!(
+            game.lan
+                .as_ref()
+                .unwrap()
+                .hub
+                .guest(2)
+                .unwrap()
+                .dimension,
+            "minecraft:the_nether"
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn an_ender_pearl_sets_same_level_owner_portal_cooldown() {
+        use super::{Hit, Projectile, ProjectileKind, Vec3, Who};
+
+        super::super::native_guest_turn_tests::with_guests(|game| {
+            let uuid = game.lan.as_ref().unwrap().hub.guest(12).unwrap().uuid;
+            let uuid = horizon_client::lan::playerdata::uuid_ints(uuid);
+            let target = Vec3::new(12.5, 75.0, -3.5);
+            let mut pearl = Projectile::new(ProjectileKind::EnderPearl, target, Some(Who::Player));
+            pearl.guest = Some(12);
+            pearl.owner_uuid = Some(uuid);
+            pearl.previous = target;
+
+            game.as_guest(12, |game| {
+                game.portals.player.cooldown = 17;
+                game.projectile_hit(
+                    &pearl,
+                    Hit::Block {
+                        pos: [12, 75, -3],
+                        at: target,
+                        face: [0; 3],
+                    },
+                )
+                .unwrap();
+            })
+            .unwrap();
+
+            assert_eq!(
+                game.lan.as_ref().unwrap().play[&12].portal.cooldown,
+                crate::game::nether_portal::PLAYER_DELAY
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn an_ender_pearl_cannot_leave_the_end_before_credits() {
+        use super::{Projectile, ProjectileKind, Vec3, Who};
+
+        super::super::native_guest_turn_tests::with_guests(|game| {
+            let uuid = game.lan.as_ref().unwrap().hub.guest(12).unwrap().uuid;
+            let uuid = horizon_client::lan::playerdata::uuid_ints(uuid);
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |guest| {
+                    guest.dimension = "minecraft:the_end".into();
+                    guest.seen_credits = false;
+                    guest.position = [4.5, 70.0, 4.5];
+                })
+                .unwrap();
+            game.enter_level(super::super::Dim::End).unwrap();
+            for x in 0..=2 {
+                for z in 0..=2 {
+                    game.streaming
+                        .insert_remote(&mut game.world, horizon_client::chunk::Chunk::empty(x, z));
+                }
+            }
+            let portal = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:end_portal")
+                .unwrap();
+            game.world.set(4, 70, 4, portal).unwrap();
+            game.update_chunk_tickets();
+
+            let source = Vec3::new(4.5, 70.0, 4.5);
+            let mut pearl =
+                Projectile::new(ProjectileKind::EnderPearl, source, Some(Who::Player));
+            pearl.id = 400;
+            pearl.guest = Some(12);
+            pearl.owner_uuid = Some(uuid);
+            game.creatures.projectiles.push(pearl);
+            game.find_entity_portals();
+            assert_eq!(game.creatures.projectiles.len(), 1);
+
+            game.level_teleports
+                .push(crate::game::server_travel::LevelTeleport {
+                    conn: 12,
+                    source: Some(super::super::Dim::End),
+                    dim: super::super::Dim::Overworld,
+                    at: [4.5, 70.0, 4.5],
+                    rotation: None,
+                    vehicle: None,
+                    damage: Some(("minecraft:ender_pearl", 5.0)),
+                });
+            game.run_level_teleports();
+            assert_eq!(game.dim, super::super::Dim::End);
+            assert_eq!(
+                game.lan
+                    .as_ref()
+                    .unwrap()
+                    .hub
+                    .guest(12)
+                    .unwrap()
+                    .dimension,
+                "minecraft:the_end"
+            );
+        });
     }
 
     #[test]
