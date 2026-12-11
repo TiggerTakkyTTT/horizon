@@ -33,7 +33,7 @@ fn resolve_addresses_with(
     (host, port)
         .to_socket_addrs()
         .map(|addrs| addrs.collect())
-        .map_err(|e| Error::new(format!("Unknown host {host}: {e}")))
+        .map_err(|e| Error::unknown_host(host, Some(&e)))
 }
 
 fn scoped_ipv6_address(

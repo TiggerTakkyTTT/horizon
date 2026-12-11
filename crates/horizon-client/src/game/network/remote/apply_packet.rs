@@ -76,6 +76,9 @@ impl Game<'_> {
                 // replaces ServerReconfigScreen.
                 if let Some(r) = self.remote.as_mut() {
                     r.reconfiguring = None;
+                    r.abilities = None;
+                    r.last_input = 0;
+                    r.was_sprinting = false;
                     r.attachments.clear();
                     r.viewed.clear();
                     // A new ClientPacketListener owns a fresh clock manager.
@@ -181,6 +184,8 @@ impl Game<'_> {
                         r.own_on_fire = false;
                         r.own_pose = None;
                         r.local_entity_silent = false;
+                        r.last_input = 0;
+                        r.was_sprinting = false;
                     }
                 }
                 // handleRespawn compares the levels' keys: a mod's level is
@@ -1097,6 +1102,10 @@ impl Game<'_> {
                 }
             }
             C::EntityEvent(p) => {
+                if let Some(epoch) = self.native_lifecycle.epoch() {
+                    let entity = mod_api::EntityRef::new(epoch, p.id as u32);
+                    self.native_entity_event_received(entity, p.event as u8);
+                }
                 if p.event == super::super::fireworks::FIREWORK_EXPLODE_EVENT {
                     self.remote_firework_explosion(p.id);
                 }
