@@ -198,3 +198,34 @@ fn a_joining_guests_pearls_come_back_with_a_ticket() {
         vec![[4.5, 101.0, 4.5], [1000.5, 101.0, 2000.5]]
     );
 }
+
+/// A live pearl refreshes its `ENDER_PEARL` ticket every level tick, keeping
+/// its distant chunk entity-ticking after its owner leaves.
+#[test]
+#[ignore = "daily"]
+fn a_live_ender_pearl_keeps_refreshing_its_chunk_ticket() {
+    let mut game = server_with_guest();
+    let chunk = (62, 125);
+    game.load_throwable(
+        pearl(1, OWNER, [1000.5, 101.0, 2000.5]),
+        Some([7, 7, 7, 1]),
+        None,
+    );
+
+    for _ in 0..45 {
+        game.tickets.tick_portal(|_| true);
+        game.update_chunk_tickets();
+    }
+
+    let ticket = game
+        .tickets
+        .ender_pearl_tickets()
+        .iter()
+        .find(|ticket| ticket.chunk == chunk)
+        .expect("the live pearl continues to hold an ender-pearl ticket");
+    assert_eq!(ticket.ticks_left, 40, "the live pearl resets the timeout");
+    assert!(
+        game.tickets.levels().entity_ticking(chunk.0, chunk.1),
+        "the pearl keeps its chunk ticking beyond the owner's view"
+    );
+}
