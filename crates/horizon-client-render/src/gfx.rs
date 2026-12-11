@@ -943,6 +943,9 @@ struct MeshFacts<'a> {
     block_entities: &'a [([i32; 3], u32)],
     lights: &'a [([i32; 3], u32)],
     bounds: Option<[glam::Vec3; 2]>,
+    /// Retained for native mod internal API compatibility; settling now gates all new sections.
+    #[allow(dead_code)]
+    translucent: bool,
     /// It has no quads at all: that is its mesh.
     empty: bool,
 }
@@ -953,6 +956,7 @@ impl<'a> MeshFacts<'a> {
             block_entities: &mesh.block_entities,
             lights: &mesh.lights,
             bounds: mesh.bounds,
+            translucent: !mesh.translucent.is_empty(),
             empty: mesh.solid.is_empty() && mesh.translucent.is_empty(),
         }
     }
