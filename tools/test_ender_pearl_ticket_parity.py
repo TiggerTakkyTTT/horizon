@@ -29,13 +29,21 @@ for shift in (96, 64, 32, 0):
 OWNER_NBT = ','.join(map(str, OWNER))
 
 SCRIPT = [
-    ('prepare', [
+    ('load-target', [
         'chat on',
         'cmd Alice scoreboard objectives add pearl_ticks dummy',
         f'cmd Alice tp @s {X + 0.5} 100 {Z + 0.5}',
-        f'cmd Alice setblock {X} 100 {Z} repeating_command_block[facing=up]'
-        '{auto:1b,Command:"scoreboard players add #ticks pearl_ticks 1"}',
-        f'cmd Alice summon minecraft:ender_pearl {X + 0.5} 100.5 {Z + 0.5} '
+        # Keep the destination loaded while Alice's player ticket catches up.
+        f'cmd Alice forceload add {X} {Z}',
+    ]),
+    # This separate step waits 120 server ticks. Every setup command is also
+    # guarded by `if loaded`, so teleport success alone never authorizes it.
+    ('prepare', [
+        f'cmd Alice execute if loaded {X} 100 {Z} run forceload remove {X} {Z}',
+        f'cmd Alice execute if loaded {X} 100 {Z} run setblock {X} 100 {Z} '
+        'repeating_command_block[facing=up]{auto:1b,Command:"scoreboard players add #ticks pearl_ticks 1"}',
+        f'cmd Alice execute if loaded {X} 100 {Z} run summon minecraft:ender_pearl '
+        f'{X + 0.5} 101.5 {Z + 0.5} '
         f'{{NoGravity:1b,Motion:[0.01d,0d,0d],Owner:[I;{OWNER_NBT}],Tags:["ticket-pearl"]}}',
     ]),
     ('leave', [
