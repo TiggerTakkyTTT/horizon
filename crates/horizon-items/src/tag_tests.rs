@@ -162,6 +162,53 @@ fn vanilla_convention_item_tags_are_below_content_mod_tags() {
     assert_eq!(tags["c:glass_blocks/colorless"], ["minecraft:glass"]);
 }
 
+#[test]
+fn pack_filter_hides_vanilla_convention_item_tag_seeds() {
+    let root = std::env::temp_dir().join(format!(
+        "horizon-filtered-convention-item-tags-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let iron = root.join("data/c/tags/item/ingots/iron.json");
+    fs::create_dir_all(iron.parent().unwrap()).unwrap();
+    fs::write(
+        root.join(crate::content_namespaces::MARKER),
+        br#"["fixture"]"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("command-registries.json"),
+        json!({"by_registry":{"minecraft:item":{"ids":[
+            "minecraft:iron_ingot",
+            "minecraft:gold_ingot"
+        ]}}})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(&iron, br#"{"values":["minecraft:iron_ingot"]}"#).unwrap();
+
+    let filter = horizon_world::pack_filter::PackFilter::from_meta(
+        "file/test",
+        &json!({"filter":{"block":[{"namespace":"c","path":"^tags/item/"}]}}),
+    )
+    .unwrap();
+    let hidden = [filter];
+    let files = [tag(
+        "item",
+        "c:ingots/iron",
+        vec![json!({"values":["minecraft:gold_ingot"]})],
+    )];
+    let overlay = PackOverlay {
+        files: &files,
+        hidden: &hidden,
+        ..PackOverlay::NONE
+    };
+    let tags = load_tag_lists(&root, "item", &overlay).unwrap();
+    let _ = fs::remove_dir_all(&root);
+
+    assert_eq!(tags["c:ingots/iron"], ["minecraft:gold_ingot"]);
+}
+
 /// #20838 `TagLoader.build`: a world pack's block tag naming a block the
 /// registry doesn't have fails to load and is left empty, the game's own
 /// stone with it; another tag of the same registry still loads.

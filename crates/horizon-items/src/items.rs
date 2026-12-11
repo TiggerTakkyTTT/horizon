@@ -798,6 +798,12 @@ pub(crate) fn load_tag_lists(
     let namespaces = crate::content_namespaces::tag_namespaces(root);
     if kind == "item" && namespaces.iter().any(|namespace| namespace == "c") {
         for (id, values) in VANILLA_CONVENTION_ITEM_TAGS {
+            let Some((namespace, path)) = id.split_once(':') else {
+                continue;
+            };
+            if overlay.hides(namespace, &format!("tags/{kind}/{path}.json")) {
+                continue;
+            }
             let file = serde_json::json!({"values": values});
             raw.insert((*id).to_owned(), TagLayers::from_file(&file));
         }
