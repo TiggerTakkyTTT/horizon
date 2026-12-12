@@ -33,46 +33,6 @@ fn is_custom(kind: &str) -> bool {
     kind.contains(':') && !kind.starts_with("minecraft:")
 }
 
-/// The 1.21.1 ingredient codec's single-key item and tag values, as 26.3 strings.
-fn legacy_ingredient_id(value: &Value) -> Option<String> {
-    let object = value.as_object()?;
-    if object.len() != 1 {
-        return None;
-    }
-    object
-        .get("item")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| {
-            object
-                .get("tag")
-                .and_then(Value::as_str)
-                .map(|tag| format!("#{tag}"))
-        })
-}
-
-/// Normalize old alternatives only at the recipe ingredient boundary.
-fn legacy_ingredient(value: &Value) -> Option<Value> {
-    if let Some(id) = legacy_ingredient_id(value) {
-        return Some(Value::String(id));
-    }
-    let Value::Array(entries) = value else {
-        return None;
-    };
-    let mut changed = false;
-    let entries = entries
-        .iter()
-        .map(|entry| match legacy_ingredient_id(entry) {
-            Some(id) => {
-                changed = true;
-                Value::String(id)
-            }
-            None => entry.clone(),
-        })
-        .collect();
-    changed.then_some(Value::Array(entries))
-}
-
 /// A set of accepted items (expanded from an item, list or tag), and the
 /// items in its `HolderSet` order, with built-in component and display rules.
 #[derive(Clone, Debug)]
@@ -295,10 +255,8 @@ impl Ingredient {
         // resolved fails the file.
         // `Item.CODEC` reads an id through `Identifier.parse`; one it refuses is kept as
         // written, since whether a malformed id loads is the load's question.
-        let normalized = legacy_ingredient(v);
-        let source = normalized.as_ref().unwrap_or(v);
         let walked = WalkedIngredient::walk_resolved(
-            source,
+            v,
             &items.item_tag_order,
             &|tag| {
                 Some(

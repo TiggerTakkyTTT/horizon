@@ -1,45 +1,6 @@
 use super::*;
 
 #[test]
-fn legacy_recipe_ingredient_objects_load_as_holders() {
-    use std::collections::{HashMap, HashSet};
-
-    let items = Items::for_tests(HashMap::from([(
-        "c:ingots/iron".to_owned(),
-        HashSet::from(["minecraft:iron_ingot".to_owned()]),
-    )]));
-    let cases = [
-        (
-            serde_json::json!({"item":"minecraft:glass_bottle"}),
-            vec!["minecraft:glass_bottle"],
-        ),
-        (
-            serde_json::json!({"tag":"c:ingots/iron"}),
-            vec!["minecraft:iron_ingot"],
-        ),
-        (
-            serde_json::json!([
-                {"item":"minecraft:glass_bottle"},
-                {"item":"minecraft:potion"}
-            ]),
-            vec!["minecraft:glass_bottle", "minecraft:potion"],
-        ),
-        (
-            serde_json::json!([
-                {"tag":"c:ingots/iron"},
-                {"item":"minecraft:potion"}
-            ]),
-            vec!["minecraft:iron_ingot", "minecraft:potion"],
-        ),
-    ];
-
-    for (source, expected) in cases {
-        let ingredient = Ingredient::parse(&source, &items).unwrap();
-        assert_eq!(ingredient.order, expected, "{source}");
-    }
-}
-
-#[test]
 #[ignore = "daily"]
 fn components_removal_requires_absence_including_defaults() {
     let items = resources();
