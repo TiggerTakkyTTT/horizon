@@ -110,17 +110,23 @@ fn normalize_slot(value: &mut Value) -> bool {
         *value = Value::String(id);
         return true;
     }
-    let Value::Array(entries) = value else {
-        return false;
-    };
-    let mut changed = false;
-    for entry in entries {
-        if let Some(id) = legacy_id(entry) {
-            *entry = Value::String(id);
-            changed = true;
+    match value {
+        Value::Array(entries) => {
+            let mut changed = false;
+            for entry in entries {
+                changed |= normalize_slot(entry);
+            }
+            changed
         }
+        Value::Object(fields) => {
+            let mut changed = false;
+            for field in fields.values_mut() {
+                changed |= normalize_slot(field);
+            }
+            changed
+        }
+        _ => false,
     }
-    changed
 }
 
 #[cfg(test)]
@@ -160,6 +166,36 @@ mod tests {
 
         let recipe: Value = serde_json::from_slice(&files["data/ruby/recipe/stone.json"]).unwrap();
         assert_eq!(recipe["key"]["A"], "minecraft:stone");
+    }
+
+    #[test]
+    fn upgrades_nested_legacy_ingredients_in_neoforge_combinators() {
+        let mut files = BTreeMap::from([(
+            "data/ruby/recipe/compound.json".to_owned(),
+            br#"{"type":"minecraft:crafting_shapeless","ingredients":[{"type":"neoforge:compound","children":[{"type":"neoforge:intersection","children":[{"item":"minecraft:iron_ingot"},{"tag":"c:ingots/iron"}]},{"type":"neoforge:difference","base":{"item":"minecraft:stick"},"subtracted":{"tag":"c:rods/wooden"}}]}],"result":{"id":"minecraft:diamond"}}"#.to_vec(),
+        )]);
+
+        normalize_legacy_ingredients(&mut files).unwrap();
+
+        let recipe: Value =
+            serde_json::from_slice(&files["data/ruby/recipe/compound.json"]).unwrap();
+        assert_eq!(
+            recipe["ingredients"][0],
+            json!({
+                "type": "neoforge:compound",
+                "children": [
+                    {
+                        "type": "neoforge:intersection",
+                        "children": ["minecraft:iron_ingot", "#c:ingots/iron"]
+                    },
+                    {
+                        "type": "neoforge:difference",
+                        "base": "minecraft:stick",
+                        "subtracted": "#c:rods/wooden"
+                    }
+                ]
+            })
+        );
     }
 
     #[test]
