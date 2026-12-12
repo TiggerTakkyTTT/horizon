@@ -193,6 +193,7 @@ fn queued_level_teleport_moves_the_player_row_and_later_writes_stay_in_the_desti
                 vehicle: None,
                 source: None,
                 damage: None,
+                endermite_at: None,
             });
         game.run_level_teleports();
         assert!(snapshot(game, Dim::Overworld).is_empty());

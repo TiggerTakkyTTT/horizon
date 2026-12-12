@@ -33,6 +33,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     ) {
         self.level
             .observe_neighbor_changed(self.ticks, pos, state, changed, moved);
+        if self.level.template_suppressed(state) {
+            return;
+        }
         let b = self.b;
         let block = b.block(state);
         let chain = &b.data(state).chain;
@@ -101,7 +104,11 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 Class::RedstoneLamp => self.lamp_neighbor_changed(pos, state),
                 Class::RedstoneTorch => self.torch_neighbor_changed(pos, state),
                 Class::RedstoneWire => {
-                    if self.level.redstone_experiments() && changed == b.named.redstone_wire {
+                    // RedStoneWireBlock.neighborChanged: a client's wire keeps the power the
+                    // server sent (#16864).
+                    if self.level.is_client_side()
+                        || self.level.redstone_experiments() && changed == b.named.redstone_wire
+                    {
                         return;
                     }
                     if self.can_survive(state, pos) {
@@ -124,6 +131,10 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
 
     /// `BlockState.onPlace`.
     pub fn on_place(&mut self, state: BlockStateId, pos: BlockPos, old: BlockStateId, moved: bool) {
+        // A TNT template would prime where a piston lands it, a rail's would reshape.
+        if self.level.template_suppressed(state) {
+            return;
+        }
         let b = self.b;
         let block = b.block(state);
         let same = b.block(old) == block;
@@ -212,7 +223,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 }
                 Class::RedstoneTorch => self.torch_notify_neighbors(pos, state),
                 Class::RedstoneWire => {
-                    if !same {
+                    if !same && !self.level.is_client_side() {
                         self.wire_update_power(pos, state, None, true);
                         for direction in [Direction::Up, Direction::Down] {
                             self.update_neighbors_at(rel(pos, direction), block);
@@ -231,8 +242,11 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     state,
                     kind: "golem",
                 }),
+                // SnifferEggBlock.onPlace; `hatchBoost` tests the block below
+                // against `#sniffer_egg_hatch_boost`, which data packs may change.
                 Class::SnifferEgg => {
-                    let boosted = b.is_block(self.below_state(pos), b.named.moss_block);
+                    let boosted =
+                        b.in_world_tag(self.below_state(pos), "minecraft:sniffer_egg_hatch_boost");
                     if boosted {
                         self.level_event(3009, pos, 0);
                     }
@@ -409,8 +423,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                         self.torch_notify_neighbors(pos, state);
                     }
                 }
+                // RedStoneWireBlock.affectNeighborsAfterRemoval takes a ServerLevel (#16864).
                 Class::RedstoneWire => {
-                    if !moved {
+                    if !moved && !self.level.is_client_side() {
                         for direction in Direction::ALL {
                             self.update_neighbors_at(rel(pos, direction), block);
                         }
@@ -507,6 +522,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             }
         }
         // TntBlock.playerWillDestroy: unstable TNT primes unless instabuild.
+        // The block goes below whether or not the prime lit a fuse.
         if !creative && data.is(Class::Tnt) && b.table.bool(state, p.unstable) {
             self.prime_tnt(pos);
         }
@@ -578,6 +594,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     pub(crate) fn entity_inside(&mut self, pos: BlockPos) {
         let b = self.b;
         let state = self.state(pos);
+        if self.level.template_suppressed(state) {
+            return;
+        }
         let data = b.data(state);
         if data.is(Class::BasePressurePlate) {
             let signal = self.plate_signal_for_state(state);
@@ -608,7 +627,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     pub(crate) fn boat_inside(&mut self, pos: BlockPos) {
         let b = self.b;
         let state = self.state(pos);
-        if b.data(state).is(Class::LilyPad) {
+        if b.data(state).is(Class::LilyPad) && !self.level.template_suppressed(state) {
             self.destroy_block(pos, true, super::flags::UPDATE_LIMIT);
         }
     }
@@ -754,6 +773,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let b = self.b;
         let state = self.state(pos);
         if !b.data(state).is(Class::BigDripleaf)
+            || self.level.template_suppressed(state)
             || b.table.text(state, b.props.tilt) != "none"
             || !(on_ground && feet_y > f64::from(pos.y) + f64::from(0.6875_f32))
             || self.has_neighbor_signal(pos)

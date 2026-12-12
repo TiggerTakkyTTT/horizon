@@ -7,6 +7,9 @@
 #[cfg(test)]
 #[path = "tests/remote_camera_tests.rs"]
 mod camera_tests;
+#[cfg(test)]
+#[path = "tests/remote_camera_display_tests.rs"]
+mod display_camera_tests;
 
 use super::Game;
 use horizon_client::{
@@ -158,6 +161,8 @@ pub(super) struct CameraEntities<'a> {
     pub boats: &'a [super::boats::Boat],
     pub frames: &'a [ItemFrame],
     pub tnts: &'a [super::tnt::PrimedTnt],
+    /// Text, block and item displays (`Display`), by entity id.
+    pub displays: &'a std::collections::HashMap<i32, super::text_displays::RemoteTextDisplay>,
 }
 
 impl CameraEntities<'_> {
@@ -168,6 +173,7 @@ impl CameraEntities<'_> {
             || self.boats.iter().any(|b| b.id == id)
             || self.frames.iter().any(|f| f.id == id)
             || self.tnts.iter().any(|t| t.id == id)
+            || self.displays.contains_key(&(id as i32))
     }
     /// `Camera.alignWithEntity`: the view out of the entity, `None` when the
     /// level does not hold it.
@@ -184,7 +190,12 @@ impl CameraEntities<'_> {
         if let Some(f) = self.frames.iter().find(|f| f.id == id) {
             return Some(frame_camera_entity(f));
         }
-        self.tnts.iter().find(|t| t.id == id).map(tnt_camera_entity)
+        if let Some(t) = self.tnts.iter().find(|t| t.id == id) {
+            return Some(tnt_camera_entity(t));
+        }
+        self.displays
+            .get(&(id as i32))
+            .map(super::text_displays::RemoteTextDisplay::camera_view)
     }
 }
 
@@ -219,6 +230,18 @@ impl Game<'_> {
             .camera_mob()
             .filter(|_| first_person)
             .and_then(|m| entity_post_effect(&m.kind.id));
+        // setSpectatedEntityPostEffect turns the effect on, clearSpectatedEntityPostEffect off.
+        self.spectated_effect_active = self.spectated_post_effect.is_some();
+    }
+    /// `GameRenderer.toggleSpectatorPostEffect`, for `key.toggleSpectatorShaderEffects`.
+    pub(in crate::game) fn toggle_spectator_post_effect(&mut self) {
+        self.spectated_effect_active = !self.spectated_effect_active;
+    }
+    /// The spectated entity's chain while it is on (`GameRenderer.update`'s
+    /// `requestedPostEffects`).
+    pub(in crate::game) fn active_spectated_post_effect(&self) -> Option<&'static str> {
+        self.spectated_post_effect
+            .filter(|_| self.spectated_effect_active)
     }
     /// The entity a server attached the view to, when it is not the player.
     pub(in crate::game) fn remote_camera_id(&self) -> Option<u32> {
@@ -247,6 +270,7 @@ impl Game<'_> {
             boats: &self.boats,
             frames: &self.item_frames,
             tnts: &self.tnts,
+            displays: &self.text_displays,
         }
     }
     /// The entity under a spectator's crosshair (`Minecraft.hitResult` as an
@@ -261,15 +285,21 @@ impl Game<'_> {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(id, _)| id)
     }
-    /// `LevelRenderer`: the camera entity is not drawn from its own eyes.
+    /// `LevelRenderer`: a camera entity is hidden while the view stays attached to it.
     pub(super) fn hides_as_camera(&self, id: u32) -> bool {
-        self.camera_type.is_first_person() && self.remote_camera_id() == Some(id)
+        hides_camera_entity(self.view.detached, self.remote_camera_id(), id)
     }
+}
+
+fn hides_camera_entity(view_detached: bool, remote_camera_id: Option<u32>, id: u32) -> bool {
+    !view_detached && remote_camera_id == Some(id)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{camera_after_packet, entity_post_effect, stand_camera_entity};
+    use super::{
+        camera_after_packet, entity_post_effect, hides_camera_entity, stand_camera_entity,
+    };
     use horizon_client::entities::ArmorStand;
     use horizon_core::geometry::Vec3;
 
@@ -322,5 +352,12 @@ mod tests {
         assert_eq!(camera_after_packet(Some(9), 5, 5, false), None);
         assert_eq!(camera_after_packet(Some(9), 5, 12, false), Some(9));
         assert_eq!(camera_after_packet(None, 5, 12, false), None);
+    }
+
+    #[test]
+    fn a_detached_camera_keeps_its_entity_visible() {
+        assert!(hides_camera_entity(false, Some(31), 31));
+        assert!(!hides_camera_entity(true, Some(31), 31));
+        assert!(!hides_camera_entity(false, Some(31), 32));
     }
 }

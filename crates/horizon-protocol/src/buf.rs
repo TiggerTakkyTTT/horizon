@@ -172,6 +172,16 @@ impl<'a> Reader<'a> {
         }
         Ok(n)
     }
+    /// The capacity to reserve up front for a Vec that will hold `n` elements
+    /// read from the wire: at most 64, however large the claimed count is.
+    /// A truncated packet can claim many elements while holding almost none
+    /// of them, so reserving for all `n` would allocate far beyond the bytes
+    /// received (and repeatably so, one packet at a time). The Vec grows as
+    /// elements are actually read and validated, which costs at most a few
+    /// doublings for a legitimately long list.
+    pub fn initial_capacity(&self, n: usize) -> usize {
+        n.min(64)
+    }
     /// Utf8String.read: VarInt byte length, UTF-8, at most `max` chars of Java's
     /// String (UTF-16 units: a character outside the BMP counts twice).
     pub fn string(&mut self, max: usize) -> Result<String> {
@@ -202,7 +212,11 @@ impl<'a> Reader<'a> {
     }
     pub fn long_array(&mut self) -> Result<Vec<i64>> {
         let n = self.count(self.remaining() / 8)?;
-        (0..n).map(|_| self.i64()).collect()
+        let mut out = Vec::with_capacity(self.initial_capacity(n));
+        for _ in 0..n {
+            out.push(self.i64()?);
+        }
+        Ok(out)
     }
     pub fn fixed_longs(&mut self, n: usize) -> Result<Vec<i64>> {
         if self.remaining() < n * 8 {
@@ -316,10 +330,9 @@ impl Writer {
         self.data.extend_from_slice(&v.to_be_bytes());
     }
     pub fn nbt(&mut self, tag: &Tag) {
-        match nbt::write_network(tag, nbt::Limits::default()) {
-            Ok(bytes) => self.data.extend_from_slice(&bytes),
-            // Unencodable tags (too deep) are sent as "no tag".
-            Err(_) => self.data.push(0),
+        // An unencodable tag is rolled back and sent as "no tag".
+        if nbt::write_network_into(tag, nbt::Limits::default(), &mut self.data).is_err() {
+            self.data.push(0);
         }
     }
     pub fn long_array(&mut self, v: &[i64]) {
@@ -509,7 +522,12 @@ pub struct List<C>(PhantomData<C>);
 impl<T, C: Codec<T>> Codec<Vec<T>> for List<C> {
     fn read(r: &mut Reader) -> Result<Vec<T>> {
         let n = r.count(r.remaining())?;
-        (0..n).map(|_| C::read(r)).collect()
+        // Not `(0..n).map(..).collect()`: that reserves for all `n` up front.
+        let mut out = Vec::with_capacity(r.initial_capacity(n));
+        for _ in 0..n {
+            out.push(C::read(r)?);
+        }
+        Ok(out)
     }
     fn write(v: &Vec<T>, w: &mut Writer) {
         w.varint(v.len() as i32);
@@ -517,16 +535,29 @@ impl<T, C: Codec<T>> Codec<Vec<T>> for List<C> {
             C::write(e, w);
         }
     }
+    fn validate(v: &Vec<T>) -> Result<()> {
+        for e in v {
+            C::validate(e)?;
+        }
+        Ok(())
+    }
 }
 /// ByteBufCodecs.list(N): as [`List`], at most N elements.
 pub struct ListN<C, const N: usize>(PhantomData<C>);
 impl<T, C: Codec<T>, const N: usize> Codec<Vec<T>> for ListN<C, N> {
     fn read(r: &mut Reader) -> Result<Vec<T>> {
         let n = r.count(N)?;
-        (0..n).map(|_| C::read(r)).collect()
+        let mut out = Vec::with_capacity(r.initial_capacity(n));
+        for _ in 0..n {
+            out.push(C::read(r)?);
+        }
+        Ok(out)
     }
     fn write(v: &Vec<T>, w: &mut Writer) {
         List::<C>::write(v, w)
+    }
+    fn validate(v: &Vec<T>) -> Result<()> {
+        List::<C>::validate(v)
     }
 }
 /// ByteBufCodecs.optional(): a boolean presence flag.
@@ -544,6 +575,12 @@ impl<T, C: Codec<T>> Codec<Option<T>> for Opt<C> {
         if let Some(v) = v {
             C::write(v, w);
         }
+    }
+    fn validate(v: &Option<T>) -> Result<()> {
+        if let Some(v) = v {
+            C::validate(v)?;
+        }
+        Ok(())
     }
 }
 /// ByteBufCodecs.OPTIONAL_VAR_INT: 0 = empty, otherwise value + 1.
@@ -752,6 +789,11 @@ macro_rules! packet {
             fn write(v: &$name, w: &mut $crate::buf::Writer) {
                 $(<$codec as $crate::buf::Codec<$ty>>::write(&v.$field, w);)*
             }
+            #[allow(unused_variables)]
+            fn validate(v: &$name) -> $crate::Result<()> {
+                $(<$codec as $crate::buf::Codec<$ty>>::validate(&v.$field)?;)*
+                Ok(())
+            }
         }
     };
 }
@@ -788,6 +830,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_huge_count_on_a_truncated_list_is_refused_without_reserving_for_it() {
+        // The reserve for a wire count is capped however large the claim is.
+        assert_eq!(Reader::new(&[]).initial_capacity(usize::MAX), 64);
+        assert_eq!(Reader::new(&[]).initial_capacity(3), 3);
+        // The count fits what is left (more padding bytes than the claimed
+        // count, so `count` accepts it), but the first element is cut
+        // mid-VarInt -- every remaining byte has the continuation bit set, so
+        // its length VarInt never terminates: refused at once when the bytes
+        // run out, not after reserving for 10M Strings.
+        let mut w = Writer::new();
+        w.varint(10_000_000);
+        w.data.resize(w.data.len() + 10_000_001, 0xff);
+        assert!(List::<Str>::read(&mut Reader::new(&w.data)).is_err());
+        // A list that really holds its elements still reads whole.
+        let mut w = Writer::new();
+        List::<Str>::write(&vec!["a".to_string(), "bb".to_string()], &mut w);
+        assert_eq!(
+            List::<Str>::read(&mut Reader::new(&w.data)).unwrap(),
+            [String::from("a"), String::from("bb")]
+        );
+    }
+
     /// A network NBT list of `n` byte tags: one root list plus `n` elements.
     fn byte_list(n: usize) -> Vec<u8> {
         let mut data = vec![9, 1];
@@ -816,6 +881,20 @@ mod tests {
         );
         let refused = Reader::new(&over).nbt().unwrap_err().to_string();
         assert!(refused.contains("node limit"), "{refused}");
+    }
+
+    #[test]
+    fn over_limit_writer_nbt_is_one_end_byte_between_packet_fields() {
+        let mut tag = Tag::List(Vec::new());
+        for _ in 0..nbt::Limits::default().max_depth {
+            tag = Tag::List(vec![tag]);
+        }
+        let mut w = Writer::new();
+        w.varint(300);
+        w.nbt(&tag);
+        w.nbt(&Tag::Byte(5));
+        w.i16(0x1234);
+        assert_eq!(w.data, [0xac, 0x02, 0, 1, 5, 0x12, 0x34]);
     }
 
     fn round<T: PartialEq + std::fmt::Debug, C: Codec<T>>(v: T) -> Vec<u8> {

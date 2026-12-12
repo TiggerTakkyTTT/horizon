@@ -25,10 +25,12 @@ SPAWN_MARKERS = {
 EXEMPT = {
     "lab.py": "defines game_env",
     "parity.py": "runs the harnesses and gives each its own HORIZON_HOME",
+    "vanilla_coverage.py": "runs the harnesses and gives each its own HORIZON_HOME",
     "package_native_client.py": "packs the binaries into an archive",
     "build_release.py": "builds and packs the release",
     "release_train.py": "release bookkeeping",
     "pr_ready.py": "runs cargo checks and parity.py",
+    "fast_bins.py": "names the packages and binaries harnesses build, starts no game",
     "test_scope.py": "names the crates a pull request's tests cover, starts no game",
     "test_friends_integration_parity.py": "builds binaries; test_friends.Game isolates every game through integration_env",
     "test_management_protocol_parity.py": "starts both servers through server_bench.Server, which uses lab.game_env",

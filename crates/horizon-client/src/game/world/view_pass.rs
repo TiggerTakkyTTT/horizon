@@ -71,6 +71,7 @@ impl Game<'_> {
             next_entity: &mut self.next_entity,
             spawn,
             spawn_angle: self.level.world_spawn_angle,
+            spawn_dimension: self.level.spawn_dimension(),
             difficulty: i32::from(self.ui.difficulty),
             difficulty_locked: self.level.difficulty_locked,
             clock_rate,
@@ -618,6 +619,7 @@ pub(in crate::game) mod tests {
                 vehicle: None,
                 source: None,
                 damage: None,
+                endermite_at: None,
             });
         game.run_level_teleports();
     }

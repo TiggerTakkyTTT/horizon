@@ -76,15 +76,23 @@ pub(in crate::game) enum TeleportMotion {
     /// `Entity.teleportTo(ServerLevel, ..)`, as `/tp` calls it: no delta and no
     /// `Relative.DELTA`, so the entity arrives still.
     Stop,
+    /// The same transition from a relative destination: `TeleportCommand.getRelatives`
+    /// drops only `Relative.position` across levels and keeps `Relative.direction`,
+    /// so the axes it names keep the entity's motion
+    /// (`PositionMoveRotation.calculateAbsolute`) and the others go to zero.
+    KeepAxes([bool; 3]),
     /// A portal's `Relative.DELTA` with no delta of its own: the entity keeps
     /// the motion it had (`PositionMoveRotation.of(this)`), unturned.
     Keep,
 }
 
 /// `AbstractMinecart.getKnownMovement` with `OldMinecartBehavior`: the cart's
-/// motion clamped to 0.4 either way along x and z, what a teleport's
-/// `PositionMoveRotation.of(this)` carries over.
+/// motion clamped to 0.4 either way along x and z (or zero when any component
+/// is NaN), what a teleport's `PositionMoveRotation.of(this)` carries over.
 pub(super) fn cart_known_movement(velocity: Vec3) -> Vec3 {
+    if velocity.x.is_nan() || velocity.y.is_nan() || velocity.z.is_nan() {
+        return Vec3::ZERO;
+    }
     Vec3::new(
         velocity.x.clamp(-0.4, 0.4),
         velocity.y,
@@ -291,7 +299,7 @@ impl Game<'_> {
     /// transition that keeps it (`TeleportMotion::Keep`) carries over, a
     /// minecart's clamped (`cart_known_movement`). None for a player, whose
     /// client holds its motion, and an entity no level holds.
-    pub(super) fn transition_motion(&mut self, t: Target) -> Option<Vec3> {
+    pub(in crate::game) fn transition_motion(&mut self, t: Target) -> Option<Vec3> {
         let id = super::native_entities::target_id(t)?;
         let motion = self
             .in_target_level(t, |g| {
@@ -307,7 +315,7 @@ impl Game<'_> {
     }
     /// After a teleport placed `t` in its level: `motion` is its motion again
     /// (`Entity.teleportSetPosition` with `Relative.DELTA`).
-    pub(super) fn restore_transition_motion(&mut self, t: Target, motion: Vec3) {
+    pub(in crate::game) fn restore_transition_motion(&mut self, t: Target, motion: Vec3) {
         let Some(id) = super::native_entities::target_id(t) else {
             return;
         };
@@ -418,6 +426,11 @@ impl Game<'_> {
             });
             let kept = match motion {
                 TeleportMotion::Keep => horizon_client::entity_nbt::motion(&tag),
+                TeleportMotion::KeepAxes(relative) => super::commands::teleport_velocity(
+                    horizon_client::entity_nbt::motion(&tag),
+                    relative,
+                    false,
+                ),
                 TeleportMotion::Stop => Vec3::ZERO,
             };
             let to = Vec3::new(at[0], at[1], at[2]);
@@ -440,6 +453,15 @@ impl Game<'_> {
             game.enter_level(destination)?;
             game.spawn_teleported_entity(Self::chunk_of(to), tag.into(), Some(state));
             game.enter_level(source)?;
+            game.teleport_spectators_of(
+                &[id],
+                &super::server_travel::Along {
+                    to: destination,
+                    at: Some(at),
+                    rotation: Some([yaw, pitch]),
+                    portal: None,
+                },
+            );
             Ok(Some(true))
         })
         .unwrap_or(Ok(Some(false)))
@@ -482,6 +504,9 @@ impl Game<'_> {
             game.prepare_vehicle_transition(root);
             let kept = match motion {
                 TeleportMotion::Keep => game.transition_motion(target),
+                TeleportMotion::KeepAxes(relative) => game
+                    .transition_motion(target)
+                    .map(|motion| super::commands::teleport_velocity(motion, relative, false)),
                 TeleportMotion::Stop => None,
             };
             let from = game.place_teleport_in_level(target, at, rotation, [false; 3], turn_riders);
@@ -572,10 +597,20 @@ impl Game<'_> {
                         vehicle: restored_objects.by_source.get(&mount).copied(),
                         source: None,
                         damage: None,
+                        endermite_at: None,
                     });
             }
             game.native_joins_flush(false, 0);
             game.enter_level(source)?;
+            game.teleport_spectators_of(
+                &tree,
+                &super::server_travel::Along {
+                    to: destination,
+                    at: Some(at),
+                    rotation,
+                    portal: None,
+                },
+            );
             Ok(true)
         })
         .unwrap_or(Ok(false))
@@ -667,7 +702,13 @@ impl Game<'_> {
                         self.move_riders(id, old, new, rotation);
                     } else {
                         // This existing writer also carries this rider's descendants.
-                        self.teleport_to_in_level(target, [at.x, at.y, at.z], turn, [false; 3], true);
+                        self.teleport_to_in_level(
+                            target,
+                            [at.x, at.y, at.z],
+                            turn,
+                            [false; 3],
+                            true,
+                        );
                     }
                 }
                 continue;
@@ -915,5 +956,19 @@ mod tests {
     fn an_axis_the_command_did_not_set_leaves_the_riders_own() {
         assert!(passenger_rotation([0.0, 0.0], [f32::NAN, 0.0], [30.0, 0.0])[0] == 30.0);
         assert!(passenger_rotation([0.0, 0.0], [0.0, f32::NAN], [0.0, 40.0])[1] == 40.0);
+    }
+    #[test]
+    fn cart_known_movement_zeros_nan_and_clamps_horizontal() {
+        let clamped = cart_known_movement(Vec3::new(1.25, -0.75, -0.9));
+        assert_eq!((clamped.x, clamped.y, clamped.z), (0.4, -0.75, -0.4));
+
+        for nan_vec in [
+            Vec3::new(f64::NAN, 0.1, 0.2),
+            Vec3::new(0.1, f64::NAN, 0.2),
+            Vec3::new(0.1, 0.2, f64::NAN),
+        ] {
+            let zeroed = cart_known_movement(nan_vec);
+            assert_eq!((zeroed.x, zeroed.y, zeroed.z), (0.0, 0.0, 0.0));
+        }
     }
 }

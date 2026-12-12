@@ -10,10 +10,18 @@
 //! then asks for one far tile at a time ([`Request`]: 16 x 16 columns, as
 //! `lod::Lod` samples them) and the server answers each with the tile's
 //! columns, or a refusal. The offer carries the server's limits, which the
-//! client keeps to: requests in flight and tiles a second. The server checks
-//! them again, with the tile's distance from the player, and samples on one
-//! background thread for every player in turn (`server`), so far terrain
-//! never takes more than that thread's time from the ticks.
+//! client keeps to: requests in flight and tiles a second (the numbers are the
+//! offer's, not the protocol's: a client reads what its server says, so the
+//! limits can change without a new [`VERSION`]). The server holds each player
+//! to the offer it made it, and checks them again, with the tile's distance
+//! from the player, on the connection's own thread as the request arrives, and
+//! samples on background threads for
+//! every player in turn, sending each tile as soon as it is done (`server`).
+//! Most of that work is off the tick; the tick's settlement of each player
+//! (one position and level a player a tick) is the fallback for what the
+//! off-tick paths held: it judges requests held for a view and, when a
+//! player's connection has room, can still encode and queue several ready
+//! replies. Far terrain takes no more than those threads' time besides.
 //!
 //! It is off unless the owner sets the key: far tiles show the generator's
 //! terrain far beyond view distance, which helps crack a world's seed.
@@ -25,10 +33,13 @@ use horizon_protocol::{
 use horizon_world::registry::BlockStateId;
 use std::{collections::HashMap, time::Instant};
 
+mod cache;
 mod client;
 mod server;
-pub use client::{Inbox, RemoteSource};
-pub use server::{Delivery, Job, Service, Verdict};
+mod throttle;
+mod timing;
+pub use client::{Inbox, RemoteSource, Sink, SinkOutcome};
+pub use server::{Front, Handled, STRIKES, Seat, Service, Wire};
 
 /// The custom payload channel, both ways.
 pub const CHANNEL: &str = "horizon:lod";
@@ -42,10 +53,17 @@ pub const DEFAULT_DISTANCE: u32 = 0;
 pub const VERSION: u32 = 1;
 /// The most [`PROPERTY`] may be (the client's own LOD Distance cap).
 pub const MAX_DISTANCE: u32 = 1024;
-/// Requests a player may have waiting at the server at once.
-pub const IN_FLIGHT: u32 = 8;
-/// Tiles a second a player may ask for, on average.
-pub const PER_SECOND: u32 = 64;
+/// Requests a player may have waiting at the server at once. Tiles a second
+/// are at most this over the time one takes (sampling and the round trip), so
+/// 16 fill [`PER_SECOND`] up to a ping of about 60 ms. More only queues: behind
+/// the sampling threads (twice the round trip with 32 as with 16 while they
+/// were busy) and on a link too slow for the tiles, where a game packet came
+/// about 0.3 s late behind them with 8 waiting, 0.6 s with 16 and 1.2 s with 32.
+pub const IN_FLIGHT: u32 = 16;
+/// Tiles a second a player may ask for, on average. A full pass of a 256-chunk
+/// far terrain is about 3,500 tiles: 14 seconds at this rate with the threads
+/// to spare, 55 at the 64 a second servers offered before.
+pub const PER_SECOND: u32 = 256;
 /// Columns on a tile's side (`lod::CELLS`).
 pub const SIDE: usize = 16;
 /// How much farther than the allowed distance a tile may be, in chunks: the
@@ -179,12 +197,18 @@ impl Request {
     }
 }
 
-/// A tile's columns as the server sends them: the request's id, then 0 and
-/// the columns' biome names and columns, or 1 for a refusal. A tile the
-/// client would refuse (past [`MAX_SPANS`] or [`MAX_REPLY`]) is refused.
+/// A tile's columns as the server sends them: the request's id, then the
+/// tile ([`encode_tile`]). A tile the client would refuse (past
+/// [`MAX_SPANS`] or [`MAX_REPLY`]) is refused.
 pub fn encode_reply(id: u32, columns: Option<&[Column]>, biome_names: &[String]) -> Vec<u8> {
+    reply(id, &encode_tile(columns, biome_names))
+}
+
+/// A tile as [`encode_reply`] writes it after the request's id: 0 and the
+/// columns' biome names and columns, or 1 for a refusal. It is the same for
+/// every request, so a tile sampled once answers any ([`reply`]).
+pub fn encode_tile(columns: Option<&[Column]>, biome_names: &[String]) -> Vec<u8> {
     let mut w = Writer::new();
-    w.varint(id as i32);
     let spans: usize = columns.map_or(0, |c| c.iter().map(|c| c.spans.len()).sum());
     let Some(columns) = columns.filter(|_| spans <= MAX_SPANS) else {
         w.u8(1);
@@ -229,7 +253,7 @@ pub fn encode_reply(id: u32, columns: Option<&[Column]>, biome_names: &[String])
         }
     }
     if palette.len() > MAX_BIOMES {
-        return refusal(id);
+        return vec![1];
     }
     w.varint(palette.len() as i32);
     for biome in palette {
@@ -241,15 +265,28 @@ pub fn encode_reply(id: u32, columns: Option<&[Column]>, biome_names: &[String])
         );
     }
     w.bytes(&body.data);
-    if w.data.len() > MAX_REPLY {
+    // Past the limit under the shortest id: refused for every request.
+    if w.data.len() >= MAX_REPLY {
+        return vec![1];
+    }
+    w.data
+}
+
+/// `tile` ([`encode_tile`]) as the answer to request `id`: refused where the
+/// id takes it past [`MAX_REPLY`].
+pub fn reply(id: u32, tile: &[u8]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.varint(id as i32);
+    if w.data.len() + tile.len() > MAX_REPLY {
         return refusal(id);
     }
+    w.data.extend_from_slice(tile);
     w.data
 }
 
 /// A refusal's payload: the tile isn't served.
 pub fn refusal(id: u32) -> Vec<u8> {
-    encode_reply(id, None, &[])
+    reply(id, &[1])
 }
 
 /// The id a reply answers.
@@ -527,6 +564,27 @@ mod tests {
         assert_eq!(distance_property(Some(" 64 ")), 64);
         assert_eq!(distance_property(Some("5000")), MAX_DISTANCE);
         assert_eq!(distance_property(Some("far")), 0);
+    }
+
+    #[test]
+    fn raising_the_limits_changes_numbers_in_the_offer_not_its_layout() {
+        // What a server of the first limits (8 waiting, 64 a second) sent, byte for byte
+        // (version, distance, waiting, a second): a newer client reads it and keeps to those.
+        let old = Offer::decode(&[1, 96, 8, 64]).unwrap();
+        assert_eq!((old.distance, old.in_flight, old.per_second), (96, 8, 64));
+        // What a server of any limits sends is read by a client of the first limits (the
+        // decoder it had: three varints after the version, the waiting capped at 64): the
+        // same four fields, the numbers a little longer.
+        let newer = Offer {
+            distance: 96,
+            in_flight: 32,
+            per_second: 256,
+        };
+        assert_eq!(newer.encode(), [1, 96, 32, 0x80, 0x02]);
+        assert_eq!(Offer::decode(&newer.encode()), Some(newer));
+        // The offer a server makes today is within what the first clients accepted.
+        let today = Offer::new(96);
+        assert!(today.in_flight <= 64 && today.per_second > 0);
     }
 
     #[test]
