@@ -476,8 +476,10 @@ pub(super) enum ServicesKeys {
     /// `canValidateProfileKeys()` is false: none could be had.
     Missing,
 }
-/// The signed-in account's `/minecraft/profile` fetch after joining.
-enum OwnProfile {
+/// The signed-in account's `/minecraft/profile` fetch.
+#[derive(Default)]
+pub(super) enum OwnProfile {
+    #[default]
     Idle,
     Fetching(std::sync::mpsc::Receiver<Option<horizon_client::skins::Textures>>),
     Done(Option<horizon_client::skins::Textures>),
@@ -1216,10 +1218,10 @@ impl Game<'_> {
     }
 
     // scoreboard.rs
-    fn remote_objective(&mut self, p: play::SetObjective) {
+    fn remote_objective(&mut self, p: play::SetObjective) -> Result<()> {
         self.remote_objective_body(p)
     }
-    fn remote_team(&mut self, p: play::SetPlayerTeam) {
+    fn remote_team(&mut self, p: play::SetPlayerTeam) -> Result<()> {
         self.remote_team_body(p)
     }
 
