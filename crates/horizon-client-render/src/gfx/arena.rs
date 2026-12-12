@@ -169,8 +169,9 @@ impl Page {
     }
 }
 
-/// An arena with this many bytes in free ranges has a page worth emptying once
-/// the view has settled (`Arena::sparsest_after_settle`).
+/// An arena with this many bytes in free ranges (`compact_min_free` unless low on
+/// video memory) has a page worth emptying: with at least half of its pages free
+/// (`Arena::sparsest`), or once the view has settled (`Arena::sparsest_after_settle`).
 const COMPACT_MIN_FREE: u64 = 128 << 20;
 /// Lower compaction threshold for integrated GPUs / legacy GL / low-VRAM adapters.
 pub(crate) const COMPACT_MIN_FREE_LOW_VRAM: u64 = 48 << 20;
@@ -680,7 +681,7 @@ impl Arena {
     /// when less than half of the arena is free, provided its ranges fit in
     /// other pages.
     pub fn sparsest_after_settle(&self) -> Option<u32> {
-        self.sparsest_after_settle_from(COMPACT_MIN_FREE)
+        self.sparsest_after_settle_from(self.compact_min_free)
     }
     /// `sparsest` for an arena with at least `min_free` bytes in free ranges.
     fn sparsest_from(&self, min_free: u64) -> Option<u32> {
