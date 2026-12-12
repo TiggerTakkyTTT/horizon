@@ -45,8 +45,9 @@ fn scoped_ipv6_address(
     let address = address.parse::<Ipv6Addr>().ok()?;
     Some((|| {
         let scope_id = scope.parse::<u32>().ok().or_else(|| interface_index(scope));
-        let scope_id = scope_id
-            .ok_or_else(|| Error::new(format!("Unknown IPv6 scope ID {scope} for {address}")))?;
+        let scope_id = scope_id.ok_or_else(|| {
+            Error::unknown_host(host, Some(&format!("unknown IPv6 scope {scope}")))
+        })?;
         Ok(SocketAddr::V6(SocketAddrV6::new(
             address, port, 0, scope_id,
         )))
@@ -269,6 +270,14 @@ mod tests {
                 7,
             ))]
         );
+    }
+
+    /// An unknown interface name is an unknown host, as vanilla's failed
+    /// `InetAddress.getByName` is (`disconnect.unknownHost`).
+    #[test]
+    fn unknown_ipv6_scope_is_an_unknown_host() {
+        let error = resolve_addresses_with("fe80::1%nosuchif0", 25565, |_| None).unwrap_err();
+        assert!(error.is_unknown_host(), "{error}");
     }
 
     #[test]
