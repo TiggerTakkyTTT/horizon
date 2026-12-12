@@ -4664,9 +4664,13 @@ impl Game<'_> {
         }
         let mut projectiles = self.creatures.projectiles.lift();
         let ticking = self.entity_ticking_area();
-        // ThrownEnderpearl.tick resolves its owner to an online ServerPlayer
-        // before refreshing the pearl ticket. Resolve this once per entity
-        // pass rather than scanning the hub for each projectile.
+        // `ThrownEnderpearl.tick` calls
+        // `ServerPlayer.registerAndUpdateEnderPearlTicket` for a live pearl
+        // whose owner is online. Refresh after this projectile actually ticks;
+        // Horizon refreshes each such tick rather than tracking vanilla's
+        // ticket timer and refreshing only on expiry or a chunk change. Resolve
+        // online owners once per entity pass rather than scanning the hub for
+        // each projectile.
         let online_player_uuids: horizon_client::fast_hash::FxHashSet<[i32; 4]> = self
             .lan
             .as_ref()
