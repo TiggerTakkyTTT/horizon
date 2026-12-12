@@ -4657,13 +4657,28 @@ impl Game<'_> {
         }
     }
 
-    pub(super) fn tick_projectiles_now(&mut self) -> Result<()> {
+    pub(in crate::game) fn tick_projectiles_now(&mut self) -> Result<()> {
         if self.creatures.projectiles.is_empty() {
             self.flush_lan_explosions();
             return self.flush_wind_bursts();
         }
         let mut projectiles = self.creatures.projectiles.lift();
         let ticking = self.entity_ticking_area();
+        // ThrownEnderpearl.tick resolves its owner to an online ServerPlayer
+        // before refreshing the pearl ticket. Resolve this once per entity
+        // pass rather than scanning the hub for each projectile.
+        let online_player_uuids: horizon_client::fast_hash::FxHashSet<[i32; 4]> = self
+            .lan
+            .as_ref()
+            .map(|host| {
+                host.hub
+                    .guests
+                    .iter()
+                    .filter(|guest| guest.participates_online())
+                    .map(|guest| horizon_client::lan::playerdata::uuid_ints(guest.uuid))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut hits = Vec::new();
         // The breezes that deflected a projectile, and where.
         let mut deflections: Vec<(u32, [f64; 3])> = Vec::new();
@@ -4966,6 +4981,17 @@ impl Game<'_> {
                     at,
                     keep_flags[i],
                 );
+            if keep_flags[i]
+                && !self.options.execution_role.is_client()
+                && let Some(pearl) = projectiles.get(i)
+                && matches!(pearl.kind, ProjectileKind::EnderPearl)
+                && pearl.owner == Some(Who::Player)
+                && pearl
+                    .owner_uuid
+                    .is_some_and(|owner| online_player_uuids.contains(&owner))
+            {
+                self.tickets.add_ender_pearl(Self::chunk_of(pearl.position));
+            }
         }
         self.creatures.pickable_projectile_targets = winds;
         for (block, position, movement) in snow_contacts {

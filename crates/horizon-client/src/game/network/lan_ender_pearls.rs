@@ -46,24 +46,6 @@ fn thrown_by(owner: [i32; 4]) -> impl Fn(&Projectile) -> bool {
 }
 
 impl Game<'_> {
-    /// `ServerPlayer.placeEnderPearlTicket`: refresh the radius-2 ticket for
-    /// each live player-owned pearl in this level. Vanilla does this as the
-    /// owner tracks their pearls, so a stasis pearl keeps its chunk ticking
-    /// after the thrower's player ticket moves away.
-    pub(super) fn refresh_ender_pearl_tickets(&mut self) {
-        if self.options.execution_role.is_client() {
-            return;
-        }
-        let tickets = &mut self.tickets;
-        for pearl in &self.creatures.projectiles {
-            if matches!(pearl.kind, ProjectileKind::EnderPearl)
-                && pearl.owner == Some(horizon_client::mobs::Who::Player)
-            {
-                tickets.add_ender_pearl(Self::chunk_of(pearl.position));
-            }
-        }
-    }
-
     /// `PlayerList.remove`'s ender pearls: `save(player)` writes each pearl the
     /// player threw, in every level, into their file (`ServerPlayer.saveEnderPearls`:
     /// `ender_pearls`, each with its `ender_pearl_dimension`), then each leaves its

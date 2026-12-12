@@ -3417,7 +3417,6 @@ impl Game<'_> {
     /// with neither a server nor a player (the headless fixtures) ticks
     /// everywhere.
     fn update_chunk_tickets(&mut self) {
-        self.refresh_ender_pearl_tickets();
         let rule = self
             .ui
             .rules
