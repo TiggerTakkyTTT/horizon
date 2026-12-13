@@ -1923,7 +1923,9 @@ pub struct ArmorStand {
     pub join: crate::join_seq::JoinSeq,
     pub fire_ticks: i32,
     pub health: f32,
-    /// `LivingEntity.deathTime`: a dead riding stand is removed after 20 ticks.
+    /// `LivingEntity.deathTime`: ticks since health ran out, counted by
+    /// `tickDeath` while the stand is dead but not yet removed. A dead riding
+    /// stand remains mounted through its death animation.
     pub death_time: i32,
     pub id: u32,
     pub position: Vec3,
@@ -2402,9 +2404,12 @@ impl ArmorStand {
         }
         // `applyEffectsFromBlocks` reaches a stand with physics only (a marker or
         // NoGravity stand has `noPhysics`), and none that `baseTick`'s burn just
-        // broke (`isAffectedByBlocks` wants it not removed).
-        let affected =
-            !self.no_physics.unwrap_or(self.marker || self.no_gravity) && self.health > 0.5;
+        // broke (`isAffectedByBlocks` wants it not removed). Broken *this tick*
+        // is the gate, not the standing health: a stand that entered the tick
+        // already low (0.1, or dying at 0) is still affected, and fire contact
+        // below can break it.
+        let affected = !self.no_physics.unwrap_or(self.marker || self.no_gravity)
+            && !(hit_by.is_some() && self.health <= 0.5);
         // The fire blocks the box (less 1e-5) is in, each visited once by
         // `Entity.checkInsideBlocks`.
         let fires = if affected {
@@ -2443,7 +2448,9 @@ impl ArmorStand {
             // IGNITES_ARMOR_STANDS takes 0.15 off a burning stand and lights one
             // that is not for 5 seconds (`igniteForSeconds(5)`).
             for _ in 0..fires {
-                if self.health <= 0.5
+                // `hurtServer` refuses a removed stand: one this tick's damage
+                // broke stops here, a stand that entered the tick low does not.
+                if (hit_by.is_some() && self.health <= 0.5)
                     || self.invisible
                     || self.marker
                     || invulnerable(world, "minecraft:in_fire")
@@ -2462,9 +2469,12 @@ impl ArmorStand {
         if lava {
             self.fire_ticks = self.fire_ticks.max(300);
         }
-        // Dead: the damage type that ran its health out, which vanilla's
+        // Broken only by damage taken this tick (`ArmorStand.causeDamage`
+        // at 0.5 or below): a stand already at low health when the tick
+        // starts is not broken by merely existing at that health. The
+        // damage type that ran its health out is what vanilla's
         // `brokenByAnything` receives as the `DamageSource`.
-        (self.health <= 0.5).then(|| hit_by.unwrap_or("minecraft:generic"))
+        hit_by.filter(|_| self.health <= 0.5)
     }
     /// `ArmorStand.canBeSeenByAnyone`: neither invisible nor a marker (dead or not, as vanilla
     /// asks nothing else), so targeting conditions such as a pufferfish's find it.
@@ -2693,34 +2703,20 @@ impl ArmorStand {
     /// cut the move short, a move cut to almost nothing is not made, and an
     /// axis that hits something loses its speed
     /// (`restituteMovementAfterCollisions`: a stand does not bounce, so the
-    /// speed becomes `-speed * 0`).
-    ///
-    /// The stand has already travelled this tick (stands tick before mobs
-    /// here). `travels_after` says vanilla ticks it after the shulker (it
-    /// joined the level later, as a stand placed on the shell does), so
-    /// there the push comes first and its own travel follows:
-    /// - a push nothing stops leaves `on_ground` and the speed as that
-    ///   travel left them (it lands the stand again on the risen lid);
-    /// - a push down that something stops: the travel that follows starts
-    ///   with no vertical speed, moves nothing vertically (`on_ground`
-    ///   false) and ends with gravity's speed only, which the stand's own
-    ///   travel, stopped by the same floor, already gave it;
-    /// - a push up that a ceiling stops loses the vertical speed, so the
-    ///   stand stays pinned on the next tick as vanilla's does (vanilla
-    ///   shows gravity's speed by then, and once the lid stops, the stand
-    ///   falls through it one tick later than vanilla's).
-    ///
-    /// Otherwise vanilla ticks it before the shulker, as here, and the push
-    /// sets `on_ground` and the block under the feet itself. Left out: the
-    /// block speed factor on the horizontal speed, the fall distance a push
-    /// down through the air adds, and a slime or bed bounce.
+    /// speed becomes `-speed * 0`). The move sets `on_ground` and the block
+    /// under the feet itself, as `Entity.move` does after any move: the
+    /// stand's own travel this tick runs before the push when it joined
+    /// before the shulker and after it when it joined after (the game's
+    /// join-order split in `tick_world`), and either way the travel that
+    /// follows a push starts from the ground state this move left. Left
+    /// out: the block speed factor on the horizontal speed, the fall
+    /// distance a push down through the air adds, and a slime or bed bounce.
     pub fn shove(
         &mut self,
         scene: SceneCollisions,
         delta: Vec3,
         border: Option<&BorderGeometry>,
         entities: &[Aabb],
-        travels_after: bool,
         mover: horizon_world::entity_move::MoverType,
         context: &horizon_world::native_load_context::LoopContext,
     ) {
@@ -2761,21 +2757,11 @@ impl ArmorStand {
             self.velocity.z = -self.velocity.z * 0.0;
         }
         let vertical = moved.y != delta.y;
-        if travels_after {
-            if vertical {
-                self.on_ground = false;
-                if delta.y > 0.0 {
-                    self.velocity.y = -self.velocity.y * 0.0;
-                }
-                self.ground_support(&mut scene, moved);
-            }
-        } else {
-            if vertical && delta.y != 0.0 {
-                self.velocity.y = -self.velocity.y * 0.0;
-            }
-            self.on_ground = vertical && delta.y < 0.0;
-            self.ground_support(&mut scene, moved);
+        if vertical && delta.y != 0.0 {
+            self.velocity.y = -self.velocity.y * 0.0;
         }
+        self.on_ground = vertical && delta.y < 0.0;
+        self.ground_support(&mut scene, moved);
     }
     /// `Entity.checkSupportingBlock` after a move by `movement`: the block
     /// under the feet while `on_ground`, none otherwise.
@@ -3134,6 +3120,30 @@ mod fire_environment_tests {
         assert_eq!(
             stand.environment_tick(&world, facts, assets.registry),
             Some("minecraft:on_fire")
+        );
+        // A stand already at low health is still reached by fire blocks
+        // (`isAffectedByBlocks` asks only not-removed): in air its low health
+        // breaks nothing, in fire the contact damage does.
+        stand.health = 0.1;
+        stand.fire_ticks = 0;
+        assert_eq!(stand.environment_tick(&world, facts, assets.registry), None);
+        assert_eq!(stand.health, 0.1);
+        world
+            .set(
+                20,
+                4,
+                20,
+                assets.registry.default_state("minecraft:fire").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            stand.environment_tick(&world, facts, assets.registry),
+            Some("minecraft:in_fire")
+        );
+        assert!(
+            (stand.health + 0.05).abs() < 0.001,
+            "in_fire took 0.15 off the low stand: {}",
+            stand.health
         );
     }
 }
@@ -4662,7 +4672,6 @@ mod armor_stand_motion_tests {
             Vec3::new(0.4, 0.0, 0.0),
             None,
             &[],
-            false,
             horizon_world::entity_move::MoverType::Shulker,
             crate::test_resources::server_loop_context(),
         );
