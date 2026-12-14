@@ -1366,11 +1366,12 @@ impl Game<'_> {
             self.armor_stands[i].first_tick = false;
         }
         let vehicle = self.armor_stands[i].vehicle;
-        let vehicle_is_falling = vehicle.is_some_and(|id| {
+        let vehicle_is_falling = !self.falling.is_empty() && vehicle.is_some_and(|id| {
             pass.falling_ids
                 .get_or_insert_with(|| self.falling.iter().map(|falling| falling.id).collect())
                 .contains(&id)
         });
+        let id = self.armor_stands[i].id;
         // Entity.baseTick: the saved invulnerability window counts down
         // (arismoko/horizon#916).
         self.tick_saved_invulnerable_time(self.armor_stands[i].id);
