@@ -3,7 +3,7 @@ use crate::game::execution_role;
 use horizon_assets::resource_source::{ResourceRoot, ResourceSource};
 use horizon_client::chunk::Chunk;
 use horizon_client::motion::PlayerMotion;
-use horizon_core::{geometry::Vec3, position::ChunkPos};
+use horizon_core::{geometry::Vec3, position::{BlockPos, ChunkPos}};
 use std::{path::PathBuf, sync::Arc};
 
 fn with_game(test: impl FnOnce(&mut Game<'_>)) {
@@ -189,11 +189,32 @@ fn a_landed_root_outlives_its_stand_and_the_child_command_block_runs() {
             .registry
             .default_state("minecraft:stone")
             .unwrap();
+        let mut center = Chunk::empty(0, 0);
+        center.lit = true;
+        game.world.chunks.insert((0, 0), Arc::new(center));
+        for x in -1..=1 {
+            for z in -1..=1 {
+                if x == 0 && z == 0 {
+                    continue;
+                }
+                let mut chunk = Chunk::empty(x, z);
+                chunk.lit = true;
+                game.world.chunks.insert((x, z), Arc::new(chunk));
+                game.block_ticks
+                    .add_empty_chunk(ChunkPos::new(x, z))
+                    .unwrap();
+            }
+        }
+        game.load_ticking_neighbourhood(0, 0);
+        assert!(game.run_command("forceload add 0 0"));
+        game.update_chunk_tickets();
+        assert!(crate::game::ticking_chunk(&game.world, 0, 0));
+        assert!(game.tickets.levels().block_ticking(0, 0));
         game.world.set(4, 0, 4, stone).unwrap();
+        game.world.set(5, 0, 4, stone).unwrap();
         assert!(game.run_command(
-            r#"summon minecraft:falling_block 4.5 2 4.5 {BlockState:{id:command_block,properties:{facing:"up",conditional:"false"}},TileEntityData:{auto:1b,Command:"setblock 7 64 8 minecraft:diamond_block"},Passengers:[{id:armor_stand,Health:0f,Passengers:[{id:falling_block,BlockState:{id:command_block,properties:{facing:"up",conditional:"false"}},TileEntityData:{auto:1b,Command:"setblock 8 64 8 minecraft:gold_block"}}]}]}"#
+            r#"summon minecraft:falling_block 4.5 2 4.5 {BlockState:{id:command_block,properties:{facing:"up",conditional:"false"}},TileEntityData:{auto:1b,Command:"setblock 7 64 8 minecraft:diamond_block"},Passengers:[{id:armor_stand,Health:0f,Passengers:[{id:falling_block,BlockState:{id:repeating_command_block,properties:{facing:"up",conditional:"false"}},TileEntityData:{auto:1b,Command:"setblock 8 64 8 minecraft:gold_block"}}]}]}"#
         ));
-
         let root_id = game
             .falling
             .iter()
@@ -233,6 +254,7 @@ fn a_landed_root_outlives_its_stand_and_the_child_command_block_runs() {
         // The root lands first. Its passenger remains until the stand's
         // deathTime expires, then the child falls and places its command block.
         for _ in 0..12 {
+            game.world.game_time += 1;
             game.tick_world(true).unwrap();
             if game.falling.iter().all(|falling| falling.id != root_id) {
                 break;
@@ -241,8 +263,40 @@ fn a_landed_root_outlives_its_stand_and_the_child_command_block_runs() {
         assert!(game.falling.iter().all(|falling| falling.id != root_id));
         assert!(game.armor_stands.iter().any(|stand| stand.id == stand_id));
         assert!(game.falling.iter().any(|falling| falling.id == child_id));
+        let root_block = (4, 1, 4);
+        let Some(horizon_client::containers::BlockEntity::CommandBlock(root_command)) =
+            game.world.block_entities.get(&root_block)
+        else {
+            panic!("the landed root's command block entity is loaded");
+        };
+        assert_eq!(
+            root_command.command,
+            "setblock 7 64 8 minecraft:diamond_block"
+        );
+        assert!(root_command.auto);
+        assert!(
+            game.block_ticks
+                .blocks
+                .all_queued()
+                .any(|tick| tick.pos == BlockPos::new(4, 1, 4)),
+            "the landed automatic command block has its first scheduled tick"
+        );
 
         for _ in 0..45 {
+            if game
+                .armor_stands
+                .iter()
+                .any(|stand| stand.id == stand_id && stand.death_time == 19)
+            {
+                // Give the detached child an open cell beside the landed root.
+                game.falling.for_each_mut(|child| {
+                    if child.id == child_id {
+                        child.position.x = 5.5;
+                        child.previous.x = 5.5;
+                    }
+                });
+            }
+            game.world.game_time += 1;
             game.tick_world(true).unwrap();
             if game.armor_stands.iter().all(|stand| stand.id != stand_id)
                 && game.falling.iter().all(|falling| falling.id != child_id)
@@ -252,6 +306,47 @@ fn a_landed_root_outlives_its_stand_and_the_child_command_block_runs() {
         }
         assert!(game.armor_stands.iter().all(|stand| stand.id != stand_id));
         assert!(game.falling.iter().all(|falling| falling.id != child_id));
+        // The child can land on the tick the dead stand is discarded, so its
+        // automatic command block runs on the following tick.
+        game.world.game_time += 1;
+        game.tick_world(true).unwrap();
+        let Some(horizon_client::containers::BlockEntity::CommandBlock(root_command)) =
+            game.world.block_entities.get(&root_block)
+        else {
+            panic!("the landed root's command block entity remains present");
+        };
+        assert_eq!(
+            root_command.success_count,
+            1,
+            "root command output: {:?}",
+            root_command.last_output
+        );
+        let command_blocks: Vec<_> = game
+            .world
+            .block_entities
+            .iter()
+            .filter_map(|(pos, entity)| match entity {
+                horizon_client::containers::BlockEntity::CommandBlock(command) => Some((
+                    *pos,
+                    command.command.clone(),
+                    command.success_count,
+                )),
+                _ => None,
+            })
+            .collect();
+        let Some(child_pos) = command_blocks
+            .iter()
+            .find(|(_, command, _)| command == "setblock 8 64 8 minecraft:gold_block")
+            .map(|(pos, _, _)| *pos)
+        else {
+            panic!("the child command block did not land: {command_blocks:?}");
+        };
+        let Some(horizon_client::containers::BlockEntity::CommandBlock(child_command)) =
+            game.world.block_entities.get(&child_pos)
+        else {
+            unreachable!("child position came from a command block entity");
+        };
+        assert_eq!(child_command.success_count, 1, "child at {child_pos:?}");
         assert_eq!(
             game.world.block(7, 64, 8).0,
             game.pack
@@ -270,7 +365,20 @@ fn a_landed_root_outlives_its_stand_and_the_child_command_block_runs() {
                 .default_state("minecraft:gold_block")
                 .unwrap()
                 .0,
-            "the child's command runs after its parent stand expires and it lands"
+            "the child's command runs after its parent stand expires and it lands; placed command blocks: {:?}",
+            game.world
+                .block_entities
+                .iter()
+                .filter_map(|(pos, entity)| match entity {
+                    horizon_client::containers::BlockEntity::CommandBlock(command) => Some((
+                        *pos,
+                        command.command.clone(),
+                        command.auto,
+                        command.success_count,
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
         );
     });
 }

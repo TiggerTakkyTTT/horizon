@@ -1384,6 +1384,7 @@ impl Game<'_> {
         // taken only when a counter will change: an unconditional one
         // touches the stand every tick, and a resting stand whose network
         // state was already sent would be marked dirty again and again.
+        let air_before = self.armor_stands[i].air_supply;
         {
             let a = &self.armor_stands[i];
             if (a.health > 0.0 && a.air_supply < 300)
@@ -1415,6 +1416,15 @@ impl Game<'_> {
                     }
                 }
             }
+        }
+        let air_after = self.armor_stands[i].air_supply;
+        if air_after != air_before
+            && let Some(horizon_core::nbt::Tag::Compound(raw)) = self.persist.raw.get_mut(&id)
+        {
+            raw.insert(
+                "Air".into(),
+                horizon_core::nbt::Tag::Short(air_after as i16),
+            );
         }
         if vehicle.is_some() && self.armor_stands[i].health <= 0.0 {
             let stand = &mut self.armor_stands[i];
@@ -4534,6 +4544,7 @@ mod postbaseline_lodestone_controls {
         let current_seat_y = 64.5 + falling_block_height;
         let previous_seat = Vec3::new(8.5, previous_seat_y, 8.5);
         let mut healthy = ArmorStand::new(100, Vec3::new(8.5, current_seat_y, 8.5), 0.0);
+        healthy.air_supply = 200;
         healthy.previous = previous_seat;
         healthy.vehicle = Some(71);
         healthy.velocity = Vec3::new(1.0, 0.0, 0.0);
