@@ -1426,6 +1426,7 @@ impl Game<'_> {
                 stand.velocity = Vec3::ZERO;
             }
             let _ = self.armor_stand_powder_snow_tick(i);
+            self.advance_armor_stand_fall_fly_ticks(i);
             return Ok(());
         }
         // ArmorStand.travel: a marker or a NoGravity stand does not move.
@@ -1489,6 +1490,7 @@ impl Game<'_> {
                 pass.dead.push((id, damage_type));
             }
             let _ = self.armor_stand_powder_snow_tick(i);
+            self.advance_armor_stand_fall_fly_ticks(i);
             return Ok(());
         }
         let (water_height, lava_height) =
@@ -1660,14 +1662,7 @@ impl Game<'_> {
         // is not at rest.
         loud |= self.armor_stand_powder_snow_tick(i);
         // `LivingEntity.tick`, after `aiStep`: the glide count follows the flag.
-        {
-            let a = &mut self.armor_stands[i];
-            a.fall_fly_ticks = if a.fall_flying {
-                a.fall_fly_ticks + 1
-            } else {
-                0
-            };
-        }
+        self.advance_armor_stand_fall_fly_ticks(i);
         // This tick started from `rest_key` and, loud or not, may have left the stand at the
         // same key: then every phase above is a fixed point there.
         let after = if !loud && pass.dead.len() == dead_before {
@@ -1687,6 +1682,17 @@ impl Game<'_> {
         let (id, from, to) = section_step;
         self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
         Ok(())
+    }
+
+    /// `LivingEntity.tick`: the glide animation counter follows the current
+    /// fall-flying flag, including riders whose vehicle owns their movement.
+    fn advance_armor_stand_fall_fly_ticks(&mut self, i: usize) {
+        let stand = &mut self.armor_stands[i];
+        stand.fall_fly_ticks = if stand.fall_flying {
+            stand.fall_fly_ticks + 1
+        } else {
+            0
+        };
     }
     fn armor_stand_environment_tick(&mut self, i: usize) -> Option<&'static str> {
         let id = self.armor_stands[i].id;
@@ -4531,6 +4537,8 @@ mod postbaseline_lodestone_controls {
         healthy.previous = previous_seat;
         healthy.vehicle = Some(71);
         healthy.velocity = Vec3::new(1.0, 0.0, 0.0);
+        healthy.fall_flying = true;
+        healthy.fall_fly_ticks = 3;
         healthy.fire_ticks = 1;
         let mut compass = ItemStack::new("minecraft:compass", 1);
         compass.data_mut().set_other(
@@ -4618,6 +4626,7 @@ mod postbaseline_lodestone_controls {
         assert_eq!(healthy.position, position, "a rider does not travel itself");
         assert_eq!(healthy.previous, previous_seat, "the prior seat remains for interpolation");
         assert_eq!(healthy.velocity, Vec3::ZERO);
+        assert_eq!(healthy.fall_fly_ticks, 4, "LivingEntity.tick advances glide ticks for mounted stands");
         assert_eq!(healthy.fire_ticks, 0, "environment tick still runs");
         assert_eq!(
             healthy.enchantment_block,

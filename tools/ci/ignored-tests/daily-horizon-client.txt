@@ -253,6 +253,7 @@ horizon-client game::persist::completion_tests::nested_tree_transfer_keeps_uuid_
 horizon-client game::persist::completion_tests::nosave_riders_transfer_live_without_becoming_saved lib daily resources
 horizon-client game::persist::completion_tests::registered_nosave_riders_are_live_but_not_serialized_or_vehicles lib daily resources
 horizon-client game::persist::completion_tests::valid_nonmob_rider_is_live_and_merge_does_not_adopt_passengers lib daily resources
+horizon-client game::persist::falling_passenger_tests::a_landed_root_outlives_its_stand_and_the_child_command_block_runs lib daily resources
 horizon-client game::persist::lookup_order_tests::items_keep_their_section_entry_order_after_reload lib daily resources
 horizon-client game::persist::lookup_order_tests::orbs_keep_their_section_entry_order_after_reload lib daily resources
 horizon-client game::piglins::tests::an_alerted_zombified_piglin_targets_the_attacker_not_its_nearest_player lib daily resources
@@ -274,8 +275,8 @@ horizon-client game::remote::interaction_event_tests::mapping_press_tests::openi
 horizon-client game::remote::interaction_event_tests::mapping_press_tests::the_host_presses_by_name_and_refuses_the_others lib daily resources
 horizon-client game::remote::interaction_event_tests::predicted_use_tests::native_client_prediction_owns_the_hand_loop lib daily game-boot
 horizon-client game::remote::interaction_event_tests::predicted_use_tests::wasm_client_prediction_owns_the_hand_loop lib daily wasm-fixture
-horizon-client game::remote::tests::npc_skin_survives_same_frame_player_info_remove_and_respawn_clears_weather lib daily game-boot
 horizon-client game::remote::tests::mannequin_resolves_profile_texture_and_slim_model_overrides lib daily game-boot
+horizon-client game::remote::tests::npc_skin_survives_same_frame_player_info_remove_and_respawn_clears_weather lib daily game-boot
 horizon-client game::remote::tests::open_screen_replacement_clears_station_and_separates_container_state_ids lib daily game-boot
 horizon-client game::remote::tests::predicted_block_notice_tests::applied_placement_carries_predicted_true lib daily game-boot
 horizon-client game::remote::tests::predicted_block_notice_tests::confirmed_prediction_has_no_duplicate lib daily game-boot
