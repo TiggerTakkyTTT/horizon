@@ -248,7 +248,7 @@ impl Game<'_> {
         // run and again after an explosion, which can move or remove them.
         let mut obstacles: Option<horizon_client::entities::ObstacleGrid> = None;
         let mut nearby = Vec::new();
-        let stand_riders = self.falling_passenger_stand_index();
+        let mut stand_riders = None;
         for (key, kind, join) in pending.drain(..) {
             // The furthest join ticked: the late pass's earlier joins do not
             // move it back over an orb that ticked before them.
@@ -298,8 +298,13 @@ impl Game<'_> {
                                 )
                             })
                             .near(area.inflate(Vec3::new(1.0, 1.0, 1.0)), &mut nearby);
-                        if let Err(e) =
-                            self.tick_one_falling_with_stand_index(i, &nearby, &stand_riders)
+                        let stand_riders =
+                            stand_riders.get_or_insert_with(|| self.falling_passenger_stand_index());
+                        if let Err(e) = self.tick_one_falling_with_stand_index(
+                            i,
+                            &nearby,
+                            stand_riders,
+                        )
                         {
                             first_error.get_or_insert(e);
                         }

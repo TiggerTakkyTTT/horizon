@@ -548,9 +548,9 @@ impl Game<'_> {
             let height = if a.marker {
                 0.0
             } else if a.small {
-                f64::from(0.9875_f32)
+                f64::from(0.9875_f32 * a.scale)
             } else {
-                f64::from(1.975_f32)
+                f64::from(1.975_f32 * a.scale)
             };
             let at = if let Some(parent) = a.vehicle {
                 if resolve_falling {

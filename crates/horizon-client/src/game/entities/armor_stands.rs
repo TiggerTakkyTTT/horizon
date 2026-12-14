@@ -20,7 +20,7 @@ use horizon_core::{
     position::BlockPos,
     random::RandomSource,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::{HashMap, HashSet}, sync::Arc};
 pub(super) const TYPE_ID: &str = "minecraft:armor_stand";
 /// `ArmorStand.handleEntityEvent` 32: a first hit, which wobbles the stand and
 /// plays its hit sound on each client.
@@ -345,6 +345,7 @@ struct StandTickPass {
     obstacles: Option<horizon_client::entities::ObstacleGrid>,
     nearby: Vec<Aabb>,
     obstacle_free: Option<bool>,
+    falling_ids: Option<HashSet<u32>>,
     dead: Vec<(u32, &'static str)>,
     expired: Vec<u32>,
 }
@@ -1255,6 +1256,7 @@ impl Game<'_> {
             obstacles: None,
             nearby: Vec::new(),
             obstacle_free: None,
+            falling_ids: None,
             dead: Vec::new(),
             expired: Vec::new(),
         };
@@ -1320,8 +1322,11 @@ impl Game<'_> {
             self.armor_stands[i].first_tick = false;
         }
         let vehicle = self.armor_stands[i].vehicle;
-        let vehicle_is_falling =
-            vehicle.is_some_and(|id| self.falling.iter().any(|falling| falling.id == id));
+        let vehicle_is_falling = vehicle.is_some_and(|id| {
+            pass.falling_ids
+                .get_or_insert_with(|| self.falling.iter().map(|falling| falling.id).collect())
+                .contains(&id)
+        });
         // Entity.baseTick: the saved invulnerability window counts down
         // (arismoko/horizon#916).
         self.tick_saved_invulnerable_time(self.armor_stands[i].id);
@@ -1346,6 +1351,7 @@ impl Game<'_> {
             if vehicle_is_falling {
                 stand.velocity = Vec3::ZERO;
             }
+            let _ = self.armor_stand_powder_snow_tick(i);
             return Ok(());
         }
         // ArmorStand.travel: a marker or a NoGravity stand does not move.
@@ -1421,6 +1427,7 @@ impl Game<'_> {
             if let Some(damage_type) = self.armor_stand_environment_tick(i) {
                 pass.dead.push((id, damage_type));
             }
+            let _ = self.armor_stand_powder_snow_tick(i);
             return Ok(());
         }
         let (water_height, lava_height) =

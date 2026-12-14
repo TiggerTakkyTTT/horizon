@@ -178,3 +178,99 @@ fn falling_block_passenger_stays_attached_to_any_loaded_vehicle() {
         );
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn a_landed_root_outlives_its_stand_and_the_child_command_block_runs() {
+    with_game(|game| {
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        game.world.set(4, 0, 4, stone).unwrap();
+        assert!(game.run_command(
+            r#"summon minecraft:falling_block 4.5 2 4.5 {BlockState:{id:command_block,properties:{facing:"up",conditional:"false"}},TileEntityData:{auto:1b,Command:"setblock 7 64 8 minecraft:diamond_block"},Passengers:[{id:armor_stand,Health:0f,Passengers:[{id:falling_block,BlockState:{id:command_block,properties:{facing:"up",conditional:"false"}},TileEntityData:{auto:1b,Command:"setblock 8 64 8 minecraft:gold_block"}}]}]}"#
+        ));
+
+        let root_id = game
+            .falling
+            .iter()
+            .find(|falling| !game.persist.falling_vehicles.contains_key(&falling.id))
+            .expect("the summoned root falling block is loaded")
+            .id;
+        let stand_id = game
+            .armor_stands
+            .first()
+            .expect("the root's armor stand passenger is loaded")
+            .id;
+        let child_id = game
+            .falling
+            .iter()
+            .find(|falling| game.persist.falling_vehicles.get(&falling.id) == Some(&stand_id))
+            .expect("the nested falling block is loaded under the stand")
+            .id;
+        game.armor_stands
+            .iter_mut()
+            .find(|stand| stand.id == stand_id)
+            .unwrap()
+            .scale = 0.5;
+        let stand_y = game
+            .armor_stands
+            .iter()
+            .find(|stand| stand.id == stand_id)
+            .unwrap()
+            .position
+            .y;
+        let seat = game.falling_passenger_position(stand_id).unwrap().0;
+        assert_eq!(
+            seat.y - stand_y,
+            f64::from(1.975_f32 * 0.5),
+            "the falling passenger uses the scaled stand height"
+        );
+
+        // The root lands first. Its passenger remains until the stand's
+        // deathTime expires, then the child falls and places its command block.
+        for _ in 0..12 {
+            game.tick_world(true).unwrap();
+            if game.falling.iter().all(|falling| falling.id != root_id) {
+                break;
+            }
+        }
+        assert!(game.falling.iter().all(|falling| falling.id != root_id));
+        assert!(game.armor_stands.iter().any(|stand| stand.id == stand_id));
+        assert!(game.falling.iter().any(|falling| falling.id == child_id));
+
+        for _ in 0..45 {
+            game.tick_world(true).unwrap();
+            if game.armor_stands.iter().all(|stand| stand.id != stand_id)
+                && game.falling.iter().all(|falling| falling.id != child_id)
+            {
+                break;
+            }
+        }
+        assert!(game.armor_stands.iter().all(|stand| stand.id != stand_id));
+        assert!(game.falling.iter().all(|falling| falling.id != child_id));
+        assert_eq!(
+            game.world.block(7, 64, 8).0,
+            game.pack
+                .assets
+                .registry
+                .default_state("minecraft:diamond_block")
+                .unwrap()
+                .0,
+            "the root command block executes after landing"
+        );
+        assert_eq!(
+            game.world.block(8, 64, 8).0,
+            game.pack
+                .assets
+                .registry
+                .default_state("minecraft:gold_block")
+                .unwrap()
+                .0,
+            "the child's command runs after its parent stand expires and it lands"
+        );
+    });
+}
