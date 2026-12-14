@@ -232,6 +232,47 @@ fn a_live_ender_pearl_keeps_refreshing_its_chunk_ticket() {
     );
 }
 
+/// A pearl loaded before its owner joins still refreshes its ticket once that
+/// owner's UUID is online, even though the saved owner has not resolved yet.
+#[test]
+#[ignore = "daily"]
+fn a_late_joining_owner_refreshes_the_loaded_ender_pearl_ticket() {
+    let mut game = server_with_guest();
+    let guest = game.lan.as_mut().unwrap().hub.guests.remove(0);
+    let chunk = (62, 125);
+    game.load_throwable(
+        pearl(1, OWNER, [1000.5, 101.0, 2000.5]),
+        None,
+        None,
+    );
+    let loaded = game
+        .creatures
+        .projectiles
+        .iter()
+        .find(|p| p.owner_uuid == Some(OWNER))
+        .expect("the pearl loads with its saved owner UUID");
+    assert_eq!(loaded.owner, None, "the owner is offline while loading");
+    game.tickets.add_ender_pearl(chunk);
+
+    for _ in 0..10 {
+        game.tickets.tick_portal(|_| true);
+        game.update_chunk_tickets();
+        game.tick_projectiles_now().unwrap();
+    }
+    game.lan.as_mut().unwrap().hub.guests.push(guest);
+    game.tickets.tick_portal(|_| true);
+    game.update_chunk_tickets();
+    game.tick_projectiles_now().unwrap();
+
+    let ticket = game
+        .tickets
+        .ender_pearl_tickets()
+        .iter()
+        .find(|ticket| ticket.chunk == chunk)
+        .expect("the pearl still holds a ticket after the owner returns");
+    assert_eq!(ticket.ticks_left, 40, "the online UUID refreshes the ticket");
+}
+
 /// A ticket expires when the pearl's owner is offline or the pearl does not
 /// tick, matching ThrownEnderpearl.tick's owner lookup and entity tick list.
 #[test]
