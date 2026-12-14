@@ -208,7 +208,8 @@ fn a_joining_guests_pearls_come_back_with_a_ticket() {
 #[test]
 #[ignore = "daily"]
 fn a_live_ender_pearl_keeps_refreshing_its_chunk_ticket() {
-    let mut game = server_with_guest();
+    let mut resources = None;
+    let mut game = server_with_guest(&mut resources);
     let chunk = (62, 125);
     game.load_throwable(
         pearl(1, OWNER, [1000.5, 101.0, 2000.5]),
@@ -241,7 +242,8 @@ fn a_live_ender_pearl_keeps_refreshing_its_chunk_ticket() {
 #[test]
 #[ignore = "daily"]
 fn a_late_joining_owner_refreshes_the_loaded_ender_pearl_ticket() {
-    let mut game = server_with_guest();
+    let mut resources = None;
+    let mut game = server_with_guest(&mut resources);
     let guest = game.lan.as_mut().unwrap().hub.guests.remove(0);
     let chunk = (62, 125);
     game.load_throwable(
@@ -282,7 +284,8 @@ fn a_late_joining_owner_refreshes_the_loaded_ender_pearl_ticket() {
 #[test]
 #[ignore = "daily"]
 fn an_offline_or_unticked_ender_pearl_does_not_refresh_its_ticket() {
-    let mut game = server_with_guest();
+    let mut resources = None;
+    let mut game = server_with_guest(&mut resources);
     let offline_owner = [0, 0, 0, 2];
     let offline_chunk = (62, 125);
     let unticked_chunk = (100, 150);
