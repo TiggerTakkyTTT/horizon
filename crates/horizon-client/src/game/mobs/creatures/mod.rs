@@ -6815,34 +6815,28 @@ impl Game<'_> {
                             self.level_teleports
                                 .push(crate::game::server_travel::LevelTeleport {
                                     conn,
-                                    source: Some(owner_dim),
                                     dim: self.dim,
+                                    from: Some(owner_dim),
                                     at: [to.x, to.y, to.z],
                                     rotation: None,
                                     vehicle: None,
-                                    damage: Some(("minecraft:ender_pearl", damage)),
+                                    hurt: Some(("minecraft:ender_pearl", damage)),
                                     endermite_at,
                                 });
+                            self.audio.play(
+                                "minecraft:entity.player.teleport",
+                                Some([to.x, to.y, to.z]),
+                                1.0,
+                                1.0,
+                            );
                         }
                         return Ok(());
                     }
                     if can_take && !cancel {
-                        if self.roll_pearl_endermite() {
-                            self.spawn_pearl_endermite_at(from);
-                        }
                         // ServerPlayer.teleport: removeVehicle before the placement.
                         self.portals.player.cooldown =
                             crate::game::nether_portal::PLAYER_DELAY;
-                        section_steps::teleport_player(self, to);
-                        self.hurt_player_by("minecraft:ender_pearl", damage);
-                        self.audio.play(
-                            "minecraft:entity.player.teleport",
-                            Some([to.x, to.y, to.z]),
-                            1.0,
-                            1.0,
-                        );
                     }
-                    return Ok(());
                 }
                 // ThrownEnderpearl.isAllowedToTeleportOwner: an owner who is
                 // dead or asleep cannot take the pearl, so it is discarded
@@ -10698,11 +10692,11 @@ mod tests {
         );
         assert_eq!(game.level_teleports.len(), 1);
         assert_eq!(
-            game.level_teleports[0].damage,
+            game.level_teleports[0].hurt,
             Some(("minecraft:ender_pearl", 5.0))
         );
         assert_eq!(
-            game.level_teleports[0].source,
+            game.level_teleports[0].from,
             Some(super::super::Dim::Nether)
         );
         assert_eq!(game.level_teleports[0].dim, super::super::Dim::Overworld);
@@ -10848,11 +10842,11 @@ mod tests {
         assert_eq!(game.level_teleports.len(), 1);
         assert_eq!(game.level_teleports[0].conn, 0);
         assert_eq!(
-            game.level_teleports[0].damage,
+            game.level_teleports[0].hurt,
             Some(("minecraft:ender_pearl", 5.0))
         );
         assert_eq!(
-            game.level_teleports[0].source,
+            game.level_teleports[0].from,
             Some(super::super::Dim::Nether)
         );
         assert_eq!(game.level_teleports[0].dim, super::super::Dim::Overworld);
@@ -11050,11 +11044,11 @@ mod tests {
         );
         assert_eq!(game.level_teleports.len(), 1);
         assert_eq!(
-            game.level_teleports[0].damage,
+            game.level_teleports[0].hurt,
             Some(("minecraft:ender_pearl", 5.0))
         );
         assert_eq!(
-            game.level_teleports[0].source,
+            game.level_teleports[0].from,
             Some(super::super::Dim::Nether)
         );
         assert_eq!(game.level_teleports[0].dim, super::super::Dim::Overworld);
@@ -11189,12 +11183,12 @@ mod tests {
             game.level_teleports
                 .push(crate::game::server_travel::LevelTeleport {
                     conn: 12,
-                    source: Some(super::super::Dim::End),
                     dim: super::super::Dim::Overworld,
+                    from: Some(super::super::Dim::End),
                     at: [4.5, 70.0, 4.5],
                     rotation: None,
                     vehicle: None,
-                    damage: Some(("minecraft:ender_pearl", 5.0)),
+                    hurt: Some(("minecraft:ender_pearl", 5.0)),
                     endermite_at: None,
                 });
             game.run_level_teleports();

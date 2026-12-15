@@ -96,6 +96,7 @@ fn a_level_teleport_of_a_regions_player_hands_them_off_with_no_landing() {
                 rotation: Some([45.0, 5.0]),
                 vehicle: None,
                 hurt: None,
+                endermite_at: None,
             });
             a.run_level_teleports();
             assert_eq!(a.dim, dim, "the region still holds its own level alone");
