@@ -243,7 +243,6 @@ fn a_command_arrival_holds_movement_until_lit_then_ticks_damage_again() {
         rotation: None,
         vehicle: None,
         hurt: None,
-        endermite_at: None,
     });
     game.run_level_teleports();
     game.tick_server_travel();
@@ -334,7 +333,6 @@ fn a_cross_level_tp_stops_the_item_in_use() {
         rotation: None,
         vehicle: None,
         hurt: None,
-        endermite_at: None,
     });
     game.run_level_teleports();
     assert!(
@@ -363,7 +361,6 @@ fn a_cross_level_tp_wakes_the_sleeper_it_moves() {
         rotation: None,
         vehicle: None,
         hurt: None,
-        endermite_at: None,
     });
     game.run_level_teleports();
     let g = &game.lan.as_ref().unwrap().hub.guests[0];
@@ -561,7 +558,6 @@ fn a_cross_level_tp_finds_the_sleeper_again_after_a_listener_removes_a_fake() {
             rotation: None,
             vehicle: None,
             hurt: None,
-            endermite_at: None,
         });
         game.run_level_teleports();
         let guests = &game.lan.as_ref().unwrap().hub.guests;

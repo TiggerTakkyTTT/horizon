@@ -5975,8 +5975,8 @@ impl Game<'_> {
             && self.ui.difficulty != 0
     }
 
-    /// Spawns the endermite after the pearl's owner level is in place.
-    pub(in crate::game) fn spawn_pearl_endermite_at(&mut self, at: [f64; 3]) {
+    /// Spawns the endermite at the pearl impact in its active level.
+    fn spawn_pearl_endermite_at(&mut self, at: [f64; 3]) {
         self.spawn_mob_raw("minecraft:endermite", at, false);
     }
 
@@ -6709,39 +6709,41 @@ impl Game<'_> {
                 // carry the teleport through the server's level queue.
                 let player_owner = if p.owner == Some(Who::Player) {
                     let cross_level = self.lan.as_ref().and_then(|host| {
-                        let conn = p.guest.or_else(|| {
-                            let owner = p.owner_uuid?;
-                            host.hub
-                                .guests
-                                .iter()
-                                .find(|g| {
-                                    g.placed
-                                        && horizon_client::lan::playerdata::uuid_ints(g.uuid)
-                                            == owner
-                                })
-                                .map(|g| g.conn)
-                        })?;
-                        host.hub
-                            .guests
-                            .iter()
-                            .find(|g| g.conn == conn && g.placed)
-                            .map(|g| {
-                                let owner_dim = Dim::from_id(&g.dimension);
-                                let can_take = g.health > 0.0
-                                    && !g.dead
-                                    && !g.sleeping
-                                    && !(owner_dim == Dim::End
-                                        && self.dim == Dim::Overworld
-                                        && !g.seen_credits);
-                                (Some(conn), Some(g.entity_id), g.position, owner_dim, can_take)
+                        let guest = if let Some(owner) = p.owner_uuid {
+                            host.hub.guests.iter().find(|g| {
+                                g.placed
+                                    && horizon_client::lan::playerdata::uuid_ints(g.uuid) == owner
                             })
-                            .filter(|(_, _, _, owner_dim, _)| *owner_dim != self.dim)
+                        } else {
+                            let conn = p.guest?;
+                            host.hub.guests.iter().find(|g| g.conn == conn && g.placed)
+                        }?;
+                        let owner_dim = Dim::from_id(&guest.dimension);
+                        let can_take = guest.health > 0.0 && !guest.dead && !guest.sleeping;
+                        (owner_dim != self.dim).then_some((
+                            Some(guest.conn),
+                            Some(guest.entity_id),
+                            guest.position,
+                            owner_dim,
+                            can_take,
+                        ))
                     });
                     cross_level.or_else(|| {
                         // Only the player currently in the game state can use
                         // the local path. A pearl belonging to another player
                         // must not inherit this player's hook decision.
-                        if p.guest.is_some_and(|conn| self.lan_acting != Some(conn)) {
+                        let owner_is_acting = if let Some(owner) = p.owner_uuid {
+                            let acting_uuid = self
+                                .lan_acting_uuid
+                                .map(horizon_client::lan::playerdata::uuid_ints)
+                                .or(self.level.player_uuid);
+                            acting_uuid == Some(owner)
+                        } else {
+                            p.guest.map_or(self.lan_acting.is_none(), |conn| {
+                                self.lan_acting == Some(conn)
+                            })
+                        };
+                        if !owner_is_acting {
                             return None;
                         }
                         let from = self.player.as_ref()?.position.components();
@@ -6762,6 +6764,18 @@ impl Game<'_> {
                 } else {
                     None
                 };
+                // ThrownEnderpearl.onHit only teleports a resolved owner. A
+                // missing or offline owner must not become whoever happens to
+                // be in this Game's temporary player slot.
+                if p.owner == Some(Who::Player) && player_owner.is_none() {
+                    return Ok(());
+                }
+                let pearl_on_portal_cooldown = self
+                    .portals
+                    .entities
+                    .get(&p.id)
+                    .is_some_and(|state| state.cooldown > 0)
+                    || self.pearl_portal_cooldown(p.id) > 0;
                 if let Some((conn, owner_entity, from, owner_dim, can_take)) = player_owner {
                     // Resolve the owner before dispatching the hook. The hook
                     // must run once for this owner, not once for whoever is
@@ -6798,20 +6812,24 @@ impl Game<'_> {
                     }
                     if owner_dim != self.dim {
                         if can_take && !cancel {
-                            let endermite_at =
-                                self.roll_pearl_endermite().then_some(from);
+                            if self.roll_pearl_endermite() {
+                                // The mite is created at the owner's old
+                                // coordinates in the pearl's active level.
+                                self.spawn_pearl_endermite_at(from);
+                            }
                             let conn = conn.expect("cross-level player owner has a connection");
-                            // ThrownEnderpearl.onHit: Entity.setPortalCooldown
-                            // uses the player delay even when the pearl itself
-                            // arrived without one.
-                            self.lan
-                                .as_mut()
-                                .expect("cross-level pearl owner requires a server")
-                                .play
-                                .entry(conn)
-                                .or_default()
-                                .portal
-                                .cooldown = crate::game::nether_portal::PLAYER_DELAY;
+                            if pearl_on_portal_cooldown {
+                                // ThrownEnderpearl.onHit: only a pearl already
+                                // on portal cooldown resets its owner's cooldown.
+                                self.lan
+                                    .as_mut()
+                                    .expect("cross-level pearl owner requires a server")
+                                    .play
+                                    .entry(conn)
+                                    .or_default()
+                                    .portal
+                                    .cooldown = crate::game::nether_portal::PLAYER_DELAY;
+                            }
                             self.level_teleports
                                 .push(crate::game::server_travel::LevelTeleport {
                                     conn,
@@ -6821,7 +6839,6 @@ impl Game<'_> {
                                     rotation: None,
                                     vehicle: None,
                                     hurt: Some(("minecraft:ender_pearl", damage)),
-                                    endermite_at,
                                 });
                             self.audio.play(
                                 "minecraft:entity.player.teleport",
@@ -6833,35 +6850,18 @@ impl Game<'_> {
                         return Ok(());
                     }
                     if can_take && !cancel {
-                        // ServerPlayer.teleport: removeVehicle before the placement.
-                        self.portals.player.cooldown =
-                            crate::game::nether_portal::PLAYER_DELAY;
+                        if pearl_on_portal_cooldown {
+                            // ServerPlayer.teleport: removeVehicle before the placement.
+                            self.portals.player.cooldown =
+                                crate::game::nether_portal::PLAYER_DELAY;
+                        }
+                        if self.roll_pearl_endermite() {
+                            let [x, y, z] = from;
+                            self.spawn_pearl_endermite_at([x, y, z]);
+                        }
+                        self.pearl_takes_owner(to, damage);
                     }
-                }
-                // ThrownEnderpearl.isAllowedToTeleportOwner: an owner who is
-                // dead or asleep cannot take the pearl, so it is discarded
-                // where it lands (no teleport and no 5 damage).
-                let taken = self.player.as_ref().is_some_and(|pl| {
-                    horizon_client::projectiles::owner_can_take_pearl(
-                        !pl.health.dead_or_dying(),
-                        self.sleeping.is_some(),
-                    )
-                });
-                if p.owner == Some(Who::Player) && taken && !cancel {
-                    // ThrownEnderpearl: 5% endermite where the player was
-                    // (when monsters spawn), teleport, 5 damage.
-                    if self.world.random.next_float() < 0.05
-                        && self
-                            .ui
-                            .rules
-                            .bool_at(horizon_client::gamerules::vanilla::SPAWN_MONSTERS)
-                        && self.ui.difficulty != 0
-                        && let Some(pl) = self.player.as_ref()
-                    {
-                        let from = pl.position;
-                        self.spawn_mob_raw("minecraft:endermite", [from.x, from.y, from.z], false);
-                    }
-                    self.pearl_takes_owner(to, damage);
+                    return Ok(());
                 }
                 if let Some(Who::Mob(id)) = p.owner {
                     self.mob_pearl_teleport(p, id, hit);
@@ -10653,7 +10653,8 @@ mod tests {
             [4.5, 70.0, 4.5],
             2,
         );
-        guest.dimension = "minecraft:the_nether".into();
+        guest.dimension = "minecraft:the_end".into();
+        guest.seen_credits = false;
         guest.placed = true;
         guest.loaded = true;
         let uuid = horizon_client::lan::playerdata::uuid_ints(guest.uuid);
@@ -10687,8 +10688,8 @@ mod tests {
         .unwrap();
         assert_eq!(
             game.lan.as_ref().unwrap().play[&2].portal.cooldown,
-            crate::game::nether_portal::PLAYER_DELAY,
-            "a pearl hit resets its owner's portal cooldown"
+            17,
+            "a pearl without portal cooldown preserves its owner's cooldown"
         );
         assert_eq!(game.level_teleports.len(), 1);
         assert_eq!(
@@ -10697,13 +10698,15 @@ mod tests {
         );
         assert_eq!(
             game.level_teleports[0].from,
-            Some(super::super::Dim::Nether)
+            Some(super::super::Dim::End)
         );
         assert_eq!(game.level_teleports[0].dim, super::super::Dim::Overworld);
-        assert_eq!(
-            game.level_teleports[0].endermite_at,
-            Some([4.5, 70.0, 4.5])
-        );
+        let endermite = game
+            .mobs
+            .iter()
+            .find(|m| m.species() == horizon_client::mobs::Species::Endermite)
+            .expect("the endermite should spawn in the pearl's level");
+        assert_eq!(endermite.position, Vec3::new(4.5, 70.0, 4.5));
 
         game.run_level_teleports();
         let moved = game
@@ -10717,20 +10720,6 @@ mod tests {
             .unwrap();
         assert_eq!(moved.dimension, "minecraft:overworld");
         assert_eq!(moved.position, [target.x, target.y, target.z]);
-        assert!(
-            !game
-                .mobs
-                .iter()
-                .any(|m| m.species() == horizon_client::mobs::Species::Endermite),
-            "the endermite must not spawn in the pearl's landing level"
-        );
-        game.enter_level(super::super::Dim::Nether).unwrap();
-        let endermite = game
-            .mobs
-            .iter()
-            .find(|m| m.species() == horizon_client::mobs::Species::Endermite)
-            .expect("the endermite should spawn in the owner's level");
-        assert_eq!(endermite.position, Vec3::new(4.5, 70.0, 4.5));
     }
 
     #[test]
@@ -11103,7 +11092,7 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
-    fn an_ender_pearl_sets_same_level_owner_portal_cooldown() {
+    fn an_ender_pearl_without_portal_cooldown_preserves_owner_cooldown() {
         use super::{Hit, Projectile, ProjectileKind, Vec3, Who};
 
         super::super::native_guest_turn_tests::with_guests(|game| {
@@ -11131,14 +11120,56 @@ mod tests {
 
             assert_eq!(
                 game.lan.as_ref().unwrap().play[&12].portal.cooldown,
-                crate::game::nether_portal::PLAYER_DELAY
+                17
+            );
+            assert_eq!(
+                game.lan.as_ref().unwrap().hub.guest(12).unwrap().position,
+                [target.x, target.y, target.z]
             );
         });
     }
 
     #[test]
     #[ignore = "daily"]
-    fn an_ender_pearl_cannot_leave_the_end_before_credits() {
+    fn an_ender_pearl_does_not_use_an_unresolved_or_mismatched_player_owner() {
+        use super::{Hit, Projectile, ProjectileKind, Vec3, Who};
+
+        super::super::native_guest_turn_tests::with_guests(|game| {
+            let mismatched_owner = game.lan.as_ref().unwrap().hub.guest(13).unwrap().uuid;
+            let offline_owner = horizon_client::lan::playerdata::uuid_ints(9999);
+            let mismatched_owner =
+                horizon_client::lan::playerdata::uuid_ints(mismatched_owner);
+            let target = Vec3::new(12.5, 75.0, -3.5);
+
+            for owner_uuid in [offline_owner, mismatched_owner] {
+                let mut pearl =
+                    Projectile::new(ProjectileKind::EnderPearl, target, Some(Who::Player));
+                pearl.guest = Some(12);
+                pearl.owner_uuid = Some(owner_uuid);
+                pearl.previous = target;
+
+                game.as_guest(12, |game| {
+                    let before = game.player.as_ref().unwrap().position.components();
+                    game.projectile_hit(
+                        &pearl,
+                        Hit::Block {
+                            pos: [12, 75, -3],
+                            at: target,
+                            face: [0; 3],
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(game.player.as_ref().unwrap().position.components(), before);
+                })
+                .unwrap();
+                assert!(game.level_teleports.is_empty());
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn an_ender_pearl_in_the_end_cannot_cross_before_credits() {
         use super::{Projectile, ProjectileKind, Vec3, Who};
 
         super::super::native_guest_turn_tests::with_guests(|game| {
@@ -11179,19 +11210,7 @@ mod tests {
             game.creatures.projectiles.push(pearl);
             game.find_entity_portals();
             assert_eq!(game.creatures.projectiles.len(), 1);
-
-            game.level_teleports
-                .push(crate::game::server_travel::LevelTeleport {
-                    conn: 12,
-                    dim: super::super::Dim::Overworld,
-                    from: Some(super::super::Dim::End),
-                    at: [4.5, 70.0, 4.5],
-                    rotation: None,
-                    vehicle: None,
-                    hurt: Some(("minecraft:ender_pearl", 5.0)),
-                    endermite_at: None,
-                });
-            game.run_level_teleports();
+            assert!(game.level_teleports.is_empty());
             assert_eq!(game.dim, super::super::Dim::End);
             assert_eq!(
                 game.lan

@@ -45,7 +45,6 @@ impl Game<'_> {
                 rotation: None,
                 vehicle: None,
                 hurt: (damage > 0.0).then_some(("minecraft:ender_pearl", damage)),
-                endermite_at: None,
             });
         } else {
             // ServerPlayer.teleport: removeVehicle before the placement.

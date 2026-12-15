@@ -619,7 +619,6 @@ pub(in crate::game) mod tests {
                 rotation: None,
                 vehicle: None,
                 hurt: None,
-                endermite_at: None,
             });
         game.run_level_teleports();
     }

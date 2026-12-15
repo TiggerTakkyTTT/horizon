@@ -1449,7 +1449,6 @@ impl Game<'_> {
                     rotation: Some([yaw, pitch]),
                     vehicle: None,
                     hurt: None,
-                    endermite_at: None,
                 });
             return;
         }

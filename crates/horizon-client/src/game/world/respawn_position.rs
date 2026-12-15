@@ -125,7 +125,6 @@ impl Game<'_> {
             rotation: Some([to.yaw, to.pitch]),
             vehicle: None,
             hurt: None,
-            endermite_at: None,
         });
         self.run_level_teleports();
     }

@@ -2039,7 +2039,6 @@ impl Game<'_> {
                 rotation,
                 vehicle: None,
                 hurt: None,
-                endermite_at: None,
             });
         Ok(true)
     }

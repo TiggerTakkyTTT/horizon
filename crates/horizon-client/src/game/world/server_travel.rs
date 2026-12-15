@@ -241,8 +241,6 @@ pub(super) struct LevelTeleport {
     /// `ThrownEnderpearl.onHit` hurts its owner once the teleport has moved
     /// them: the damage type and amount, applied in the level arrived in.
     pub hurt: Option<(&'static str, f32)>,
-    /// An endermite rolled by a pearl, spawned at its impact before the owner arrives.
-    pub endermite_at: Option<[f64; 3]>,
 }
 
 /// A teleport a command made inside a level: told to the mods once it has
@@ -1506,7 +1504,6 @@ impl Game<'_> {
             rotation: None,
             vehicle: None,
             hurt: None,
-            endermite_at: None,
         });
         self.run_level_teleports();
         self.world_spawn_trip(conn, Some(missing));
@@ -2091,18 +2088,6 @@ impl Game<'_> {
         while let Some(t) = pending.next() {
             let place = self.dim;
             let source = t.from.unwrap_or(place);
-            let pearl_leaving_end = source == Dim::End
-                && t.dim == Dim::Overworld
-                && t.from.is_some();
-            if pearl_leaving_end
-                && !self
-                    .lan
-                    .as_ref()
-                    .and_then(|host| host.hub.guest(t.conn))
-                    .is_some_and(|guest| guest.seen_credits)
-            {
-                continue;
-            }
             let Some(host) = self.lan.as_ref() else {
                 self.level_teleports.push(t);
                 self.level_teleports.extend(pending);
@@ -2189,11 +2174,6 @@ impl Game<'_> {
                 .is_some_and(|guest| guest.bed.is_some());
             if sleeping {
                 self.wake_guest(i, true, true);
-            }
-            // A pearl's endermite appears at the owner's old position, in the
-            // level they leave, before the player enters the destination.
-            if let Some(at) = t.endermite_at {
-                self.spawn_pearl_endermite_at(at);
             }
             let Some(host) = self.lan.as_mut() else {
                 self.level_teleports.push(t);
@@ -2404,7 +2384,6 @@ mod tests {
                 rotation: None,
                 vehicle: None,
                 hurt: None,
-                endermite_at: None,
             });
 
             game.run_level_teleports();
