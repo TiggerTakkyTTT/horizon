@@ -614,11 +614,11 @@ pub(in crate::game) mod tests {
             .push(crate::game::server_travel::LevelTeleport {
                 conn: 2,
                 dim,
+                from: None,
                 at,
                 rotation: None,
                 vehicle: None,
-                source: None,
-                damage: None,
+                hurt: None,
                 endermite_at: None,
             });
         game.run_level_teleports();
