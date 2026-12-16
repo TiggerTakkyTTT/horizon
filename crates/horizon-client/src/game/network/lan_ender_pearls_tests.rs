@@ -237,6 +237,66 @@ fn a_live_ender_pearl_keeps_refreshing_its_chunk_ticket() {
     );
 }
 
+/// A ticking pearl renews its ticket for an online owner, even when that owner
+/// is not a guest in the game ticking the pearl.
+fn assert_pearl_ticket_refreshed(game: &mut Game<'_>, owner: [i32; 4]) {
+    let chunk = (62, 125);
+    game.load_throwable(
+        pearl(1, owner, [1000.5, 101.0, 2000.5]),
+        Some([7, 7, 7, 1]),
+        None,
+    );
+    game.tickets.add_ender_pearl(chunk);
+    game.tickets.tick_portal(|_| true);
+    game.update_chunk_tickets();
+    game.tick_projectiles_now().unwrap();
+    assert_eq!(
+        game.tickets
+            .ender_pearl_tickets()
+            .iter()
+            .find(|ticket| ticket.chunk == chunk)
+            .map(|ticket| ticket.ticks_left),
+        Some(40),
+        "the online owner's pearl refreshes the ticket"
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_local_host_renews_its_ender_pearl_ticket() {
+    let mut resources = None;
+    let mut game = server_with_guest(&mut resources);
+    let host = [0, 0, 0, 42];
+    game.level.player_uuid = Some(host);
+    game.player = Some(
+        horizon_client::motion::PlayerMotion::new(
+            game.motion,
+            horizon_core::geometry::Vec3::new(8.5, 100.0, 8.5),
+        )
+        .unwrap(),
+    );
+    assert_pearl_ticket_refreshed(&mut game, host);
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_player_in_another_region_renews_its_ender_pearl_ticket() {
+    let mut resources = None;
+    let mut game = server_with_guest(&mut resources);
+    game.lan.as_ref().unwrap().hub.publish_roster();
+    let _other_region_guest = game.lan.as_mut().unwrap().hub.guests.remove(0);
+    assert!(
+        game.lan
+            .as_ref()
+            .unwrap()
+            .hub
+            .roster_others_list()
+            .iter()
+            .any(|entry| horizon_client::lan::playerdata::uuid_ints(entry.uuid) == OWNER)
+    );
+    assert_pearl_ticket_refreshed(&mut game, OWNER);
+}
+
 /// A pearl loaded before its owner joins still refreshes its ticket once that
 /// owner's UUID is online, even though the saved owner has not resolved yet.
 #[test]
@@ -246,11 +306,7 @@ fn a_late_joining_owner_refreshes_the_loaded_ender_pearl_ticket() {
     let mut game = server_with_guest(&mut resources);
     let guest = game.lan.as_mut().unwrap().hub.guests.remove(0);
     let chunk = (62, 125);
-    game.load_throwable(
-        pearl(1, OWNER, [1000.5, 101.0, 2000.5]),
-        None,
-        None,
-    );
+    game.load_throwable(pearl(1, OWNER, [1000.5, 101.0, 2000.5]), None, None);
     let loaded = game
         .creatures
         .projectiles
@@ -276,7 +332,10 @@ fn a_late_joining_owner_refreshes_the_loaded_ender_pearl_ticket() {
         .iter()
         .find(|ticket| ticket.chunk == chunk)
         .expect("the pearl still holds a ticket after the owner returns");
-    assert_eq!(ticket.ticks_left, 40, "the online UUID refreshes the ticket");
+    assert_eq!(
+        ticket.ticks_left, 40,
+        "the online UUID refreshes the ticket"
+    );
 }
 
 /// A ticket expires when the pearl's owner is offline or the pearl does not
@@ -287,6 +346,8 @@ fn an_offline_or_unticked_ender_pearl_does_not_refresh_its_ticket() {
     let mut resources = None;
     let mut game = server_with_guest(&mut resources);
     let offline_owner = [0, 0, 0, 2];
+    // A saved host UUID alone does not mean that player is online.
+    game.level.player_uuid = Some(offline_owner);
     let offline_chunk = (62, 125);
     let unticked_chunk = (100, 150);
     game.load_throwable(
@@ -325,6 +386,8 @@ fn an_offline_or_unticked_ender_pearl_does_not_refresh_its_ticket() {
             .all(|ticket| ticket.chunk != offline_chunk && ticket.chunk != unticked_chunk),
         "neither a ticked pearl with an offline owner nor an unticked pearl refreshes its ticket"
     );
+}
+
 /// A saved pearl whose file entry carries no owner link still teleports the
 /// player it was filed for: at login it is spawned as that player's pearl.
 #[test]
