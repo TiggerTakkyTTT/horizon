@@ -355,6 +355,7 @@ fn build_releases(dist: &Releases, asset_name: &str, game: bool) -> Vec<Release>
             }),
             prerelease: false,
             nightly: None,
+            minecraft: None,
         })
         .collect();
     out.sort_by(|a, b| backend::compare_versions(&b.tag, &a.tag));
@@ -607,7 +608,7 @@ fn mods_fixture(rng: &mut Rng, n: usize) -> ModsFixture {
             } else {
                 commit.clone()
             },
-            asset: None,
+            assets: Vec::new(),
         });
     }
     ModsFixture {
