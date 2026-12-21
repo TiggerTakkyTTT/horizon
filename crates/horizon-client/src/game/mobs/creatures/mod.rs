@@ -11168,6 +11168,10 @@ mod tests {
             None,
         )
         .unwrap();
+        // Opening a world initializes the server lifecycle and difficulty.
+        game.native_lifecycle
+            .begin_open(mod_api::Authority::IntegratedServer);
+        game.ui.difficulty = 2;
         game.lan_host(
             crate::game::lan::LanSettings {
                 port: 0,
@@ -11454,6 +11458,9 @@ mod tests {
             None,
         )
         .unwrap();
+        // Portal travel resolves the projectile through the open world's entity handles.
+        game.native_lifecycle
+            .begin_open(mod_api::Authority::IntegratedServer);
         game.lan_host(
             crate::game::lan::LanSettings {
                 port: 0,
@@ -11544,6 +11551,10 @@ mod tests {
         assert!(
             game.creatures.projectiles.is_empty(),
             "the pearl should be removed into the portal arrival queue"
+        );
+        assert!(
+            game.has_portal_arrivals(),
+            "the pearl should be queued for the destination level"
         );
 
         // Land the serialized pearl in the overworld, then hit a block there.
