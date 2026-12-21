@@ -297,8 +297,6 @@ impl Game<'_> {
             let (from, to) = (original.position, f.position);
             self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
         }
-        let terminal_position = f.position;
-        let terminal_previous = f.previous;
         match step {
             Ok(FallStep::Falling) => {
                 if passenger_vehicle.is_some() {
@@ -321,12 +319,11 @@ impl Game<'_> {
                 return Err(error);
             }
         }
-        self.sync_falling_passengers_at(
-            id,
-            terminal_position,
-            terminal_previous,
-            stand_riders,
-        );
+        // `Entity.remove` stops every passenger riding: the riders stay at
+        // their last seat and tick on their own.
+        for rider in stand_riders.get(&id).into_iter().flatten() {
+            self.unlink_passenger(*rider);
+        }
         self.persist.falling_vehicles.remove(&id);
         // Gone, dropped and landed owners have completed their terminal work;
         // unlike a continuing fall, they will never be put back into the list.

@@ -263,6 +263,12 @@ fn a_landed_root_outlives_its_stand_and_the_child_command_block_runs() {
         assert!(game.falling.iter().all(|falling| falling.id != root_id));
         assert!(game.armor_stands.iter().any(|stand| stand.id == stand_id));
         assert!(game.falling.iter().any(|falling| falling.id == child_id));
+        assert!(
+            game.armor_stands
+                .iter()
+                .any(|stand| stand.id == stand_id && stand.vehicle.is_none()),
+            "a landed falling block ejects its riders"
+        );
         let root_block = (4, 1, 4);
         let Some(horizon_client::containers::BlockEntity::CommandBlock(root_command)) =
             game.world.block_entities.get(&root_block)
