@@ -4764,6 +4764,7 @@ mod postbaseline_lodestone_controls {
                 drop_item: false,
                 fall_distance: 0.0,
                 on_ground: false,
+                support: Default::default(),
                 stuck: Vec3::ZERO,
                 damage: Default::default(),
                 saved: None,
