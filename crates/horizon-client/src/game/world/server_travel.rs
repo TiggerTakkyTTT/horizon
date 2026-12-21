@@ -2215,7 +2215,7 @@ impl Game<'_> {
         while let Some(t) = pending.next() {
             let place = self.dim;
             let source = t.from.unwrap_or(place);
-            let Some(host) = self.lan.as_ref() else {
+            let Some(host) = self.lan.as_mut() else {
                 self.level_teleports.push(t);
                 self.level_teleports.extend(pending);
                 return;
