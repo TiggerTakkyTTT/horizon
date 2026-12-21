@@ -6528,13 +6528,9 @@ impl Game<'_> {
             .and_then(|conn| self.lan.as_ref()?.hub.guest(conn))
             .map_or((self.yaw, self.pitch), |guest| (guest.yaw, guest.pitch));
         // ThrownEnderpearl snaps the mite to its owner's rotation.
-        if let Some(mut mite) = self.create_mob_reason(
-            "minecraft:endermite",
-            at,
-            false,
-            SpawnSite::Raw,
-            Some(yaw),
-        ) {
+        if let Some(mut mite) =
+            self.create_mob_reason("minecraft:endermite", at, false, SpawnSite::Raw, Some(yaw))
+        {
             mite.head_pitch = pitch.clamp(-90.0, 90.0);
             mite.previous_head_pitch = mite.head_pitch;
             self.insert_spawned_mob(mite);
@@ -7431,8 +7427,7 @@ impl Game<'_> {
                     if can_take && !cancel {
                         if pearl_on_portal_cooldown {
                             // ServerPlayer.teleport: removeVehicle before the placement.
-                            self.portals.player.cooldown =
-                                crate::game::nether_portal::PLAYER_DELAY;
+                            self.portals.player.cooldown = crate::game::nether_portal::PLAYER_DELAY;
                         }
                         if self.roll_pearl_endermite(&mut random) {
                             let [x, y, z] = from;
@@ -11507,10 +11502,7 @@ mod tests {
             game.level_teleports[0].hurt,
             Some(("minecraft:ender_pearl", 5.0))
         );
-        assert_eq!(
-            game.level_teleports[0].from,
-            Some(super::super::Dim::End)
-        );
+        assert_eq!(game.level_teleports[0].from, Some(super::super::Dim::End));
         assert_eq!(game.level_teleports[0].dim, super::super::Dim::Overworld);
         let endermite = game
             .mobs
@@ -11805,8 +11797,7 @@ mod tests {
         );
 
         // Land the serialized pearl in the overworld, then hit a block there.
-        game.enter_level(super::super::Dim::Overworld)
-            .unwrap();
+        game.enter_level(super::super::Dim::Overworld).unwrap();
         for x in 0..=4 {
             for z in 0..=4 {
                 game.streaming
@@ -11895,15 +11886,12 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(game.level_teleports.is_empty(), "a sleeping owner stays put");
+        assert!(
+            game.level_teleports.is_empty(),
+            "a sleeping owner stays put"
+        );
         assert_eq!(
-            game.lan
-                .as_ref()
-                .unwrap()
-                .hub
-                .guest(2)
-                .unwrap()
-                .dimension,
+            game.lan.as_ref().unwrap().hub.guest(2).unwrap().dimension,
             "minecraft:the_nether"
         );
     }
@@ -11936,10 +11924,7 @@ mod tests {
             })
             .unwrap();
 
-            assert_eq!(
-                game.lan.as_ref().unwrap().play[&12].portal.cooldown,
-                17
-            );
+            assert_eq!(game.lan.as_ref().unwrap().play[&12].portal.cooldown, 17);
             assert_eq!(
                 game.lan.as_ref().unwrap().hub.guest(12).unwrap().position,
                 [target.x, target.y, target.z]
@@ -11996,8 +11981,7 @@ mod tests {
         super::super::native_guest_turn_tests::with_guests(|game| {
             let mismatched_owner = game.lan.as_ref().unwrap().hub.guest(13).unwrap().uuid;
             let offline_owner = horizon_client::lan::playerdata::uuid_ints(9999);
-            let mismatched_owner =
-                horizon_client::lan::playerdata::uuid_ints(mismatched_owner);
+            let mismatched_owner = horizon_client::lan::playerdata::uuid_ints(mismatched_owner);
             let target = Vec3::new(12.5, 75.0, -3.5);
 
             for owner_uuid in [offline_owner, mismatched_owner] {
@@ -12061,8 +12045,7 @@ mod tests {
             game.update_chunk_tickets();
 
             let source = Vec3::new(4.5, 70.0, 4.5);
-            let mut pearl =
-                Projectile::new(ProjectileKind::EnderPearl, source, Some(Who::Player));
+            let mut pearl = Projectile::new(ProjectileKind::EnderPearl, source, Some(Who::Player));
             pearl.id = 400;
             pearl.guest = Some(12);
             pearl.owner_uuid = Some(uuid);
@@ -12072,13 +12055,7 @@ mod tests {
             assert!(game.level_teleports.is_empty());
             assert_eq!(game.dim, super::super::Dim::End);
             assert_eq!(
-                game.lan
-                    .as_ref()
-                    .unwrap()
-                    .hub
-                    .guest(12)
-                    .unwrap()
-                    .dimension,
+                game.lan.as_ref().unwrap().hub.guest(12).unwrap().dimension,
                 "minecraft:the_end"
             );
         });

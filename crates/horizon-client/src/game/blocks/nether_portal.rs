@@ -187,8 +187,7 @@ pub(super) fn is_portal_projectile(p: &horizon_client::projectiles::Projectile) 
     !is_arrow(p)
         && !matches!(
             p.kind,
-            ProjectileKind::WindCharge
-                | ProjectileKind::BreezeWindCharge
+            ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge
         )
         && horizon_client::entity_nbt::saved_with_chunk(p)
 }

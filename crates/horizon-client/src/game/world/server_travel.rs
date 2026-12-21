@@ -2303,7 +2303,9 @@ impl Game<'_> {
                 );
                 continue;
             }
-            if self.dim != source && let Err(e) = self.enter_level(source) {
+            if self.dim != source
+                && let Err(e) = self.enter_level(source)
+            {
                 log::error!("could not open {}: {e}", source.id());
                 if !self.restore_level_after_teleport(place) {
                     self.level_teleports.push(t);
