@@ -236,6 +236,13 @@ def left_out_result(mod, rows):
     status = refusal_status(detail)
     if status == "unavailable" and entry.get("why") in ("unfit", "newer"):
         status = "failed"
+    # A successful partial build records the launcher's English refusal text
+    # from fit::code_did_not_compile in place of the compiler diagnostic.
+    if entry.get("why") == "did-not-build" and detail == (
+        f"{chain[-1]} is switched off here: its code doesn't fit this version of Horizon. "
+        "Ask its author for an update."
+    ):
+        status = "failed"
     if len(chain) > 1:
         detail = f"Required dependency chain: {' -> '.join(chain)}\n{detail}"
     return Result(mod, status, detail[:DIAGNOSTIC_LIMIT])

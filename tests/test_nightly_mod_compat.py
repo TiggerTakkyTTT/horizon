@@ -169,14 +169,24 @@ class NightlyModCompatibilityTests(unittest.TestCase):
         rows = [
             {"id": "root", "why": "needs", "with": "middle"},
             {"id": "middle", "why": "needs", "with": "broken"},
-            {"id": "broken", "why": "did-not-build", "with": "error[E0308]: mismatched types"},
+            {"id": "broken", "why": "did-not-build", "with": (
+                "broken is switched off here: its code doesn't fit this version of Horizon. "
+                "Ask its author for an update."
+            )},
         ]
         result = audit.left_out_result("root", rows)
         self.assertEqual(result.status, "failed")
         self.assertIn("root -> middle -> broken", result.diagnostic)
-        self.assertIn("mismatched types", result.diagnostic)
-        rows[-1]["with"] = "error[E0463]: can't find crate for `std`"
-        self.assertEqual(audit.left_out_result("root", rows).status, "unavailable")
+        self.assertIn("its code doesn't fit this version of Horizon", result.diagnostic)
+        for diagnostic in (
+            "error[E0463]: can't find crate for `std`",
+            "broken is switched off here: the game can't be built with it. The build log says why.",
+            "broken is switched off here: Horizon couldn't prepare it for this game. "
+            "That is a problem in Horizon, not in the mod. Please report it with the build log.",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                rows[-1]["with"] = diagnostic
+                self.assertEqual(audit.left_out_result("root", rows).status, "unavailable")
         rows[-1] = {"id": "broken", "why": "newer", "with": "One thing this package uses changed there."}
         self.assertEqual(audit.left_out_result("root", rows).status, "failed")
         rows[-1] = {"id": "broken", "why": "needs", "with": "root"}
