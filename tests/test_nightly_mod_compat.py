@@ -1,0 +1,197 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from tools.ci import nightly_mod_compat as audit
+
+
+BEFORE = audit.Nightly("nightly-2026-12-23-aaaaaaa", "a" * 40, "26.4.1")
+AFTER = audit.Nightly("nightly-2026-12-24-bbbbbbb", "b" * 40, "26.4.1")
+
+
+class FakeLauncher:
+    def __init__(self, root):
+        self.root = root
+        self.home = root / "launcher"
+        self.games = {}
+
+    def command(self, home, *args):
+        if args[:2] == ("mods", "search"):
+            ids = ("good", "regression", "existing", "excluded", "timed_out", "gone", "new")
+            index = json.dumps({"projects": [
+                {"id": id_, "kind": "native-mod", "versions": [{}]} for id_ in ids
+            ]}).encode()
+            pin = hashlib.sha256(index).hexdigest()
+            store = home / "mod-browser" / "v2"
+            store.mkdir(parents=True)
+            (store / "record.json").write_text(json.dumps({"index": {"sha256": pin, "size": len(index)}}))
+            (store / f"index-{pin}.json").write_bytes(index)
+            return 0, ""
+        if args[:2] == ("instance", "version"):
+            self.games[home] = args[-1]
+            return 0, ""
+        if args[:2] == ("mods", "install"):
+            assert self.games[home] == BEFORE.version
+            id_ = args[-1]
+            if id_ == "gone":
+                return 1, "registry withdrew the package"
+            shutil.copytree(self.root / "game" / "mod-browser", home / "mod-browser")
+            directory = home / "horizon-native-mods"
+            directory.mkdir(parents=True)
+            with zipfile.ZipFile(directory / f"{id_}.hmod", "w") as archive:
+                manifest = f'[native]\nhorizon = "{BEFORE.commit}"\n'
+                if id_ == "excluded":
+                    manifest += "[[native.module]]\nid = 'local'\n"
+                archive.writestr("horizon-mod.toml", manifest)
+            # A dependency that needs to stay constant across the comparison.
+            content = home / "horizon-mods"
+            content.mkdir()
+            (content / "dependency.hmod").write_bytes(b"same dependency")
+            return 0, ""
+        raise AssertionError(f"unexpected launcher command: {args}")
+
+    def probe(self, home, nightly, mod):
+        assert self.games[home] == nightly.version
+        assert (home / "horizon-mods" / "dependency.hmod").read_bytes() == b"same dependency"
+        assert (home / "horizon-native-mods" / f"{mod}.hmod").is_file()
+        assert mod != "excluded", "exact pins should be excluded before invoking native-build"
+        assert mod != "gone", "an install refusal cannot be a build failure"
+        if nightly == BEFORE and mod == "existing":
+            return audit.Result(mod, "failed", "baseline compiler error")
+        if nightly == AFTER:
+            assert mod != "existing", "baseline failures cannot regress"
+            if mod == "regression":
+                return audit.Result(mod, "failed", "error[E0425]: cannot find value")
+            if mod == "new":
+                return audit.Result(mod, "exact", "requires a specific game build")
+            if mod == "timed_out":
+                raise audit.AuditError("compiler timed out")
+        return audit.Result(mod, "built")
+
+
+class NightlyModCompatibilityTests(unittest.TestCase):
+    def test_report_only_calls_a_new_failure_a_regression(self):
+        with tempfile.TemporaryDirectory() as root:
+            report = audit.evaluate(FakeLauncher(Path(root)), BEFORE, AFTER, None)
+        rows = {entry["id"]: entry["status"] for entry in report["results"]}
+        self.assertEqual(rows, {
+            "good": "built", "regression": "regression", "existing": "baseline_failed",
+            "excluded": "exact", "timed_out": "unavailable", "gone": "unavailable", "new": "exact",
+        })
+        summary = audit.summarize(report)
+        self.assertIn("Built only on the baseline: 1", summary)
+        self.assertIn("error[E0425]: cannot find value", summary)
+        self.assertIn("compiler timed out", summary)
+
+    def test_small_smoke_run_states_how_much_of_the_registry_it_skipped(self):
+        with tempfile.TemporaryDirectory() as root:
+            report = audit.evaluate(FakeLauncher(Path(root)), BEFORE, AFTER, 2)
+        self.assertIn("Processed 2 of 7 listed native projects.", audit.summarize(report))
+
+    def test_summary_quotes_worker_text_and_rejects_duplicate_results(self):
+        row = {"id": "test_mod", "status": "regression", "diagnostic": "</pre>\x1b<script>alert(1)</script>"}
+        report = {
+            "baseline": BEFORE.version, "candidate": AFTER.version,
+            "registry_sha256": "a" * 64, "total": 1, "results": [row],
+        }
+        result = audit.summarize(report)
+        self.assertNotIn("<script>", result)
+        self.assertNotIn("\x1b", result)
+        self.assertIn("&lt;script&gt;", result)
+        report["results"].append(dict(row))
+        with self.assertRaisesRegex(audit.AuditError, "duplicate"):
+            audit.summarize(report)
+
+    def test_invalid_or_missing_sdk_is_inconclusive(self):
+        kind = audit.refusal_status("SDK sdk-bbbb has no verified index (offline)")
+        self.assertEqual(kind, "unavailable")
+        self.assertEqual(audit.refusal_status("error[E0308]: mismatched types"), "failed")
+        self.assertEqual(audit.refusal_status("it uses the game's internals, so it works on exactly that build."), "exact")
+
+    def test_exact_nightly_version_must_match_the_full_sdk_commit(self):
+        with tempfile.TemporaryDirectory() as root:
+            mirror = Path(root)
+            release = mirror / AFTER.version
+            release.mkdir()
+            (release / "sdk.json").write_text(json.dumps({"build": {"commit": BEFORE.commit, "game": BEFORE.game}}))
+            with self.assertRaisesRegex(audit.AuditError, "does not identify its SDK"):
+                audit.Nightly.read(mirror, AFTER.version)
+
+    def test_snapshot_rejects_a_registry_file_with_different_bytes(self):
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            cache = home / "mod-browser" / "v2"
+            cache.mkdir(parents=True)
+            pin = hashlib.sha256(b"one").hexdigest()
+            (cache / "record.json").write_text(json.dumps({"index": {"sha256": pin, "size": 3}}))
+            (cache / f"index-{pin}.json").write_bytes(b"two")
+            with self.assertRaisesRegex(audit.AuditError, "changed"):
+                audit.registry_snapshot(home)
+
+    @unittest.skipUnless(os.name == "posix", "the SDK stager is a Linux shell entry point")
+    def test_dry_run_uses_the_signed_public_sdk_for_both_sides(self):
+        stage = Path(audit.__file__).parent / "nightly-mod-worker" / "stage.sh"
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            gh = root / "gh"
+            gh.write_text(f"#!{sys.executable}\n" + '''
+import json
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+assert args[args.index("--repo") + 1] == "horizon-rust/horizon"
+if args[:3] == ["release", "view", "nightly"]:
+    print("Nightly 2026-12-23 · aaaaaaa")
+else:
+    dest = Path(args[args.index("--dir") + 1])
+    assert args[2] in ("nightly", "sdk-" + "a" * 40), args
+    (dest / "sdk.json").write_text(json.dumps({"build": {"commit": "a" * 40}}))
+''')
+            gh.chmod(0o755)
+            subprocess.run(["bash", str(stage), str(root), AFTER.version, AFTER.commit, "smoke"],
+                           env={"PATH": f"{root}:{os.defpath}"}, check=True, capture_output=True, text=True)
+            self.assertEqual((root / "candidate").read_text().strip(), BEFORE.version)
+            self.assertTrue((root / "mirror" / f"sdk-{BEFORE.commit}" / "sdk.json").is_file())
+
+    @unittest.skipUnless(os.name == "posix", "the isolated worker launches Linux executables")
+    def test_successful_launcher_exit_still_has_to_include_the_requested_mod(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            executable = root / "launcher-stub"
+            executable.write_text(f"#!{sys.executable}\n" + '''
+import json
+import os
+from pathlib import Path
+import sys
+
+assert sys.argv[1:] == ["native-build", "--version", "nightly-2026-12-24-bbbbbbb", "--trust-native-code"]
+assert "GH_TOKEN" not in os.environ
+assert os.environ["HORIZON_NO_AUDIO"] == "1"
+tag = "native-bbbbbbb-123456789abc"
+folder = Path(os.environ["HORIZON_LAUNCHER_HOME"]) / "versions" / tag
+folder.mkdir(parents=True, exist_ok=True)
+(folder / "native-mods.json").write_text(json.dumps({
+    "horizon": "b" * 40,
+    "mods": [{"id": "dependency"}],
+    "left_out": [{"id": "test_mod", "why": "did-not-build", "with": "error[E0308]: mismatched types"}],
+}))
+print(f"{tag} built and selected for its instance.")
+''')
+            executable.chmod(0o755)
+            launcher = audit.Launcher(executable, root, root / "sdk", 30, float("inf"))
+            with patch.dict(os.environ, {"GH_TOKEN": "test-runner-token"}):
+                actual = launcher.probe(root / "game", AFTER, "test_mod")
+        self.assertEqual(actual, audit.Result("test_mod", "failed", "error[E0308]: mismatched types"))
+
+
+if __name__ == "__main__":
+    unittest.main()

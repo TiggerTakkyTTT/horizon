@@ -848,6 +848,28 @@ commit's `git archive`, signed with the builds in `SHA256SUMS`; and `nightly.py 
 `nightly/build-*` branch (7 days each), because native mods pin a Nightly's commit and the launcher downloads that
 commit's source to build them ([modding/src/how-to/native-mods.md](modding/src/how-to/native-mods.md)).
 
+### Published native mod compatibility
+
+After signing a Nightly and before publishing it, the advisory job compares the previous Nightly's SDK with
+the candidate's Linux x86-64 client SDK. It takes one snapshot of the launcher-verified registry. For each
+listed native mod it uses the launcher's normal install and dependency selection on the baseline. It copies
+that installation before building, so both builds see the same package version and dependencies. If the
+signed registry changes during installation, that comparison is marked unavailable. The
+launcher verifies the SDK signatures and runs its usual native build and fit checks. The worker never starts
+the game. Its temporary launcher home has only the metadata a compile needs and contains no prepared game data.
+
+The Actions job summary names mods that built on the baseline and then reported a compiler error or a fit
+refusal on the candidate. Mods that require an exact build, baseline failures, timeouts and inconclusive
+results have separate counts. Read the coverage count before interpreting the report. The worker can finish
+with only part of the registry if it reaches its time budget. A dry run samples five projects against the
+previous published SDK twice, to exercise the worker with a real signed SDK even before a candidate is public.
+
+Package builds run in a non-root container on a disposable GitHub-hosted runner. The container can reach
+public dependency hosts. It receives the launcher and SDK inputs read only, with no repository checkout,
+GitHub token, release keys, host write mounts or saved compiler cache. Diagnostics are treated as untrusted
+text. The publishing job reads only its existing release inputs and proceeds once all release prerequisites
+succeed, even if the advisory job reports regressions or fails to complete. No mod-built files go into the release.
+
 ### Trusted reviewers
 
 One list, `.github/trusted-reviewers.txt`, governs two things for the people on it (kacpherek, rdbtCVS and

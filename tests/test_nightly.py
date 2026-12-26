@@ -266,6 +266,14 @@ def polytone_gate_bypasses(game, nightly_build):
         if "build" not in gate["needs"]:
             problems.append(f"{name} doesn't need build")
         condition = "".join(str(gate.get("if", "")).split())
+        if name == "publish" and "mod-compatibility" in gate["needs"]:
+            # The advisory scan can fail, but every release prerequisite must
+            # succeed. Require a plain conjunction so an OR cannot bypass it.
+            required = {"pick", "build", "sdk-index", "sign"}
+            expected = {"!cancelled()", *(f"needs.{job}.result=='success'" for job in required)}
+            if set(gate["needs"]) != required | {"mod-compatibility"} or set(condition.split("&&")) != expected:
+                problems.append("publish does not require successful release prerequisites")
+            continue
         problems += [f"{name} runs on {status}" for status in ("always()", "cancelled()", "failure()") if status in condition]
     return problems
 
