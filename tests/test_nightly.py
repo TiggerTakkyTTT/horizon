@@ -266,12 +266,12 @@ def polytone_gate_bypasses(game, nightly_build):
         if "build" not in gate["needs"]:
             problems.append(f"{name} doesn't need build")
         condition = "".join(str(gate.get("if", "")).split())
-        if name == "publish" and "mod-compatibility" in gate["needs"]:
+        if name == "publish" and "mod-baseline" in gate["needs"]:
             # The advisory scan can fail, but every release prerequisite must
             # succeed. Require a plain conjunction so an OR cannot bypass it.
             required = {"pick", "build", "sdk-index", "sign"}
             expected = {"!cancelled()", *(f"needs.{job}.result=='success'" for job in required)}
-            if set(gate["needs"]) != required | {"mod-compatibility"} or set(condition.split("&&")) != expected:
+            if set(gate["needs"]) != required | {"mod-baseline"} or set(condition.split("&&")) != expected:
                 problems.append("publish does not require successful release prerequisites")
             continue
         problems += [f"{name} runs on {status}" for status in ("always()", "cancelled()", "failure()") if status in condition]
@@ -772,6 +772,19 @@ class ConcurrencyTests(unittest.TestCase):
                 self.assertEqual(step["if"], "github.event_name != 'pull_request' && !inputs.smoke")
         self.assertIn("github.event_name == 'pull_request'", job["steps"][-1]["env"]["DRY_RUN"])
         self.assertIn("--require-built", job["steps"][-1]["run"])
+
+    def test_publishing_waits_for_the_baseline_snapshot_without_waiting_for_mod_builds(self):
+        jobs = yaml.safe_load(self.build)["jobs"]
+
+        def prerequisites(name):
+            needs = jobs[name].get("needs", [])
+            if isinstance(needs, str):
+                needs = [needs]
+            return set(needs).union(*(prerequisites(dep) for dep in needs))
+
+        self.assertIn("mod-baseline", prerequisites("publish"))
+        self.assertIn("mod-baseline", prerequisites("mod-compatibility"))
+        self.assertNotIn("mod-compatibility", prerequisites("publish"))
 
     def test_dispatch_finds_its_own_run_not_one_whose_base_names_its_request(self):
         runs = [

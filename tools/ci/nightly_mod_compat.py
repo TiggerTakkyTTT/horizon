@@ -118,13 +118,13 @@ def registry_snapshot(game_home):
 
 
 def native_ids(index):
-    projects = index["projects"]
-    ids = [p["id"] for p in projects if p["kind"] == "native-mod" and p.get("versions")]
+    projects = [p for p in index["projects"] if p["kind"] == "native-mod" and p.get("versions")]
+    ids = [p["id"] for p in projects]
     if not ids:
         raise AuditError("the verified registry contains no native packages")
     if len(ids) != len(set(ids)) or any(not MOD_ID.fullmatch(id_) for id_ in ids):
         raise AuditError("the registry contains duplicate or invalid native package IDs")
-    return sorted(ids)
+    return [p["id"] for p in sorted(projects, key=lambda p: (-p.get("downloads", 0), p["id"]))]
 
 
 def registry_packages(index):
@@ -510,7 +510,7 @@ def summarize(report):
         "",
         f"Baseline: `{baseline}` · Candidate: `{candidate}`",
         f"Registry snapshot: `{report['registry_sha256']}`",
-        f"Processed {len(seen)} of {total} listed native projects.",
+        f"Processed {len(seen)} of {total} listed native projects in descending order of registry downloads.",
         "",
     ]
     if note := report.get("scope_note"):

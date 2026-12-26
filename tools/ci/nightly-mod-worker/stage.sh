@@ -8,18 +8,16 @@ sha=$3
 mode=${4:-live}
 [[ "$mode" == live || "$mode" == smoke ]]
 repo=${GITHUB_REPOSITORY:-horizon-rust/horizon}
-if [[ "$mode" == smoke ]]; then repo=horizon-rust/horizon; fi
-
-title=$(gh release view nightly --repo "$repo" --json name --jq .name)
-if [[ ! "$title" =~ ^Nightly\ ([0-9]{4}-[0-9]{2}-[0-9]{2})\ ·\ ([0-9a-f]{7})$ ]]; then
-    echo 'No previous published Nightly with an exact build name.' >&2
-    exit 1
+snapshot="$root/baseline-index"
+if [[ "$mode" == smoke ]]; then
+    repo=horizon-rust/horizon
+    bash "$(dirname "$0")/snapshot.sh" "$snapshot" "$repo"
 fi
-baseline="nightly-${BASH_REMATCH[1]}-${BASH_REMATCH[2]}"
+baseline=$(cat "$snapshot/baseline")
+[[ "$baseline" =~ ^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{7}$ ]]
 mirror="$root/mirror"
 mkdir -p "$mirror/$baseline"
-gh release download nightly --repo "$repo" --dir "$mirror/$baseline" \
-    --pattern sdk.json --pattern SHA256SUMS --pattern SHA256SUMS.v2.sig
+cp "$snapshot/sdk.json" "$snapshot"/SHA256SUMS{,.v2.sig} "$mirror/$baseline/"
 previous=$(python3 -c '
 import json, sys
 with open(sys.argv[1]) as stream:
@@ -35,9 +33,13 @@ if [[ "$mode" == smoke ]]; then
 else
     [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
     [[ "$candidate" =~ ^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{7}$ && "$candidate" == *"${sha:0:7}" ]]
-    mkdir -p "$mirror/$candidate"
-    cp "$root/candidate-index/sdk.json" "$mirror/$candidate/sdk.json"
-    cp "$root/candidate-signature"/SHA256SUMS{,.v2.sig} "$mirror/$candidate/"
+    if [[ "$candidate" == "$baseline" ]]; then
+        [[ "$previous" == "$sha" ]]
+    else
+        mkdir -p "$mirror/$candidate"
+        cp "$root/candidate-index/sdk.json" "$mirror/$candidate/sdk.json"
+        cp "$root/candidate-signature"/SHA256SUMS{,.v2.sig} "$mirror/$candidate/"
+    fi
 fi
 for commit in $(printf '%s\n' "$previous" "$sha" | sort -u); do
     mkdir -p "$mirror/sdk-$commit"

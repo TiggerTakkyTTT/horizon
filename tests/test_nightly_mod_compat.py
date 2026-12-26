@@ -37,7 +37,9 @@ class FakeLauncher:
                     archive.writestr("horizon-mod.toml", manifest)
                 self.packages[id_] = data.getvalue()
             index = json.dumps({"projects": [
-                {"id": id_, "kind": "native-mod" if id_ in ids else "mod", "versions": [{
+                {"id": id_, "kind": "native-mod" if id_ in ids else "mod",
+                 "downloads": {"dependency": 1000, "regression": 30, "timed_out": 20, "new": 20}.get(id_, 0),
+                 "versions": [{
                     "version": "1", "file": {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)},
                 }]} for id_, data in self.packages.items()
             ]}).encode()
@@ -113,11 +115,13 @@ class NightlyModCompatibilityTests(unittest.TestCase):
         self.assertIn("error: linking with `cc` failed", summary)
         self.assertIn("compiler timed out", summary)
 
-    def test_small_smoke_run_states_how_much_of_the_registry_it_skipped(self):
+    def test_small_smoke_run_prioritizes_downloads_and_reports_coverage(self):
         with tempfile.TemporaryDirectory() as root:
             launcher = FakeLauncher(Path(root))
             report = audit.evaluate(launcher, launcher, BEFORE, AFTER, 2)
-        self.assertIn("Processed 2 of 7 listed native projects.", audit.summarize(report))
+        self.assertEqual([entry["id"] for entry in report["results"]], ["regression", "new"])
+        self.assertIn("Processed 2 of 7 listed native projects in descending order of registry downloads.",
+                      audit.summarize(report))
 
     def test_refreshed_registry_cannot_swap_a_dependency(self):
         with tempfile.TemporaryDirectory() as root:
@@ -252,7 +256,7 @@ class NightlyModCompatibilityTests(unittest.TestCase):
                 audit.registry_snapshot(home)
 
     @unittest.skipUnless(os.name == "posix", "the SDK stager is a Linux shell entry point")
-    def test_dry_run_uses_the_signed_public_sdk_for_both_sides(self):
+    def test_sdk_staging_keeps_the_captured_baseline_after_nightly_rotates(self):
         stage = Path(audit.__file__).parent / "nightly-mod-worker" / "stage.sh"
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
@@ -265,17 +269,47 @@ import sys
 args = sys.argv[1:]
 assert args[args.index("--repo") + 1] == "horizon-rust/horizon"
 if args[:3] == ["release", "view", "nightly"]:
+    assert not Path(__file__).with_name("rotated").exists(), args
     print("Nightly 2026-12-23 · aaaaaaa")
 else:
     dest = Path(args[args.index("--dir") + 1])
-    assert args[2] in ("nightly", "sdk-" + "a" * 40), args
-    (dest / "sdk.json").write_text(json.dumps({"build": {"commit": "a" * 40}}))
+    if args[2] == "nightly":
+        assert not Path(__file__).with_name("rotated").exists(), args
+        for file in ("SHA256SUMS", "SHA256SUMS.v2.sig"):
+            (dest / file).write_text("baseline " + file)
+        commit = "a" * 40
+    else:
+        assert args[2] in ("sdk-" + "a" * 40, "sdk-" + "b" * 40), args
+        commit = args[2][4:]
+    (dest / "sdk.json").write_text(json.dumps({"build": {"commit": commit}}))
 ''')
             gh.chmod(0o755)
-            subprocess.run(["bash", str(stage), str(root), "", "", "smoke"],
-                           env={"PATH": f"{root}:{os.defpath}"}, check=True, capture_output=True, text=True)
-            self.assertEqual((root / "candidate").read_text().strip(), BEFORE.version)
-            self.assertTrue((root / "mirror" / f"sdk-{BEFORE.commit}" / "sdk.json").is_file())
+            env = {"PATH": f"{root}:{os.defpath}"}
+            smoke = root / "smoke"
+            subprocess.run(["bash", str(stage), str(smoke), "", "", "smoke"],
+                           env=env, check=True, capture_output=True, text=True)
+            self.assertEqual((smoke / "candidate").read_text().strip(), BEFORE.version)
+            self.assertTrue((smoke / "mirror" / f"sdk-{BEFORE.commit}" / "sdk.json").is_file())
+
+            (root / "rotated").touch()
+            live = root / "live"
+            live.mkdir()
+            (smoke / "baseline-index").rename(live / "baseline-index")
+            (live / "candidate-index").mkdir()
+            (live / "candidate-index" / "sdk.json").write_text(json.dumps({"build": {"commit": AFTER.commit}}))
+            (live / "candidate-signature").mkdir()
+            for file in ("SHA256SUMS", "SHA256SUMS.v2.sig"):
+                (live / "candidate-signature" / file).write_text("candidate " + file)
+            subprocess.run(["bash", str(stage), str(live), AFTER.version, AFTER.commit, "live"],
+                           env=env, check=True, capture_output=True, text=True)
+            self.assertEqual((live / "baseline").read_text().strip(), BEFORE.version)
+            self.assertEqual((live / "candidate").read_text().strip(), AFTER.version)
+            for version, commit, label in ((BEFORE.version, BEFORE.commit, "baseline"),
+                                           (AFTER.version, AFTER.commit, "candidate")):
+                with self.subTest(version=version):
+                    self.assertEqual((live / "mirror" / version / "SHA256SUMS.v2.sig").read_text(),
+                                     label + " SHA256SUMS.v2.sig")
+                    self.assertTrue((live / "mirror" / f"sdk-{commit}" / "sdk.json").is_file())
 
     @unittest.skipUnless(os.name == "posix", "the isolated worker launches Linux executables")
     def test_successful_launcher_exit_still_has_to_include_the_requested_mod(self):
