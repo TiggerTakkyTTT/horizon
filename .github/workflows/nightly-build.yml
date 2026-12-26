@@ -325,7 +325,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev patchelf
           cargo build --locked --profile release --manifest-path launcher/Cargo.toml
-          docker build -t nightly-mod-worker tools/ci/nightly-mod-worker
+          context=$(mktemp -d)
+          trap 'rm -rf "$context"' EXIT
+          mkdir -p "$context/tools/ci"
+          cp tools/ci/nightly-mod-worker/Dockerfile research-lock.json launcher/target/release/horizon-launcher "$context/"
+          cp tools/lab.py "$context/tools/"
+          cp tools/ci/nightly_mod_compat.py "$context/tools/ci/"
+          docker build --build-arg WORKER_UID="$(id -u)" --build-arg WORKER_GID="$(id -g)" -t nightly-mod-worker "$context"
       - name: Build published packages against both SDKs
         env:
           DRY_RUN: ${{ inputs.mod_compat_smoke || needs.pick.outputs.dry_run == 'true' }}
@@ -336,18 +342,11 @@ jobs:
           limit=()
           proof=()
           if [[ "$DRY_RUN" == true ]]; then limit=(--limit 5); proof=(--require-built); fi
-          # Neither the repository, host credentials, host writable paths, nor
-          # the GitHub runner environment are visible inside this container.
-          trap 'docker rm -f nightly-mod-probe >/dev/null 2>&1 || true' EXIT
-          if timeout --kill-after=15s 65m docker run --rm --name nightly-mod-probe \
-              --init --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 \
-              --mount "type=bind,src=$root/mirror,dst=/sdk,readonly" \
-              --workdir /audit \
-              --mount "type=bind,src=$PWD/tools/ci/nightly_mod_compat.py,dst=/audit/tools/ci/nightly_mod_compat.py,readonly" \
-              --mount "type=bind,src=$PWD/tools/lab.py,dst=/audit/tools/lab.py,readonly" \
-              --mount "type=bind,src=$PWD/research-lock.json,dst=/audit/research-lock.json,readonly" \
-              --mount "type=bind,src=$PWD/launcher/target/release/horizon-launcher,dst=/horizon-launcher,readonly" \
-              nightly-mod-worker python3 -m tools.ci.nightly_mod_compat run --launcher /horizon-launcher --sdk-mirror /sdk \
+          # The coordinator stages verified packages. Only fresh disposable
+          # containers call native-build, with read-only inputs and no runner credentials.
+          if python3 -m tools.ci.nightly_mod_compat run \
+              --launcher "$PWD/launcher/target/release/horizon-launcher" \
+              --sdk-mirror "$root/mirror" --worker-image nightly-mod-worker \
               --baseline "$baseline" --candidate "$candidate" "${limit[@]}" > "$root/result.json" 2> "$root/worker.log"; then
             python3 -m tools.ci.nightly_mod_compat summary "$root/result.json" "${proof[@]}" >> "$GITHUB_STEP_SUMMARY"
           else

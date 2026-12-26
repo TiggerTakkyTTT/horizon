@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
+import uuid
 import zipfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -32,6 +33,7 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 VERSION = re.compile(r"nightly-\d{4}-\d{2}-\d{2}-[0-9a-f]{7}")
 GAME = re.compile(r"[0-9]+(?:\.[0-9]+){1,3}")
 BUILD = re.compile(r"(?m)^(native-[0-9a-f]{7}-[0-9a-f]{12}) built and selected for its instance\.")
+COMPILER_FAILURE = re.compile(r"\berror(?:\[E\d{4}\]:|: linking with [^\n]+ failed\b)")
 NATIVE_PACKAGES = "horizon-native-mods"
 
 
@@ -140,13 +142,15 @@ def refusal_status(diagnostic):
     Other refusals may be downloads, an unsupported SDK or a broken toolchain.
     Keep those visible without attributing them to the candidate's API.
     """
+    if COMPILER_FAILURE.search(diagnostic):
+        return "failed"
     if any(reason in diagnostic for reason in (
         "so it works on exactly that build",
         "package doesn't list the game code it touches",
         "package doesn't say what it uses",
     )):
         return "exact"
-    if re.search(r"\berror\[E\d{4}\]", diagnostic) or any(reason in diagnostic for reason in (
+    if any(reason in diagnostic for reason in (
         "isn't compatible with", "Since then the game changed",
     )):
         return "failed"
@@ -212,10 +216,15 @@ class Launcher:
         code, diagnostic = self.command(game_home, "native-build",
                                         "--version", nightly.version, "--trust-native-code")
         if code:
-            log_tail = text_tail(build_log) if build_log.is_file() else ""
-            detail = diagnostic or log_tail or f"native-build exited {code}"
-            status = refusal_status(diagnostic + "\n" + log_tail)
-            return Result(mod, status, detail)
+            log_tail = text_tail(build_log, 128 << 10) if build_log.is_file() else ""
+            evidence = diagnostic + "\n" + log_tail
+            status = refusal_status(evidence)
+            compiler_error = COMPILER_FAILURE.search(evidence)
+            if compiler_error and status == "failed":
+                detail = evidence[compiler_error.start():]
+            else:
+                detail = diagnostic or log_tail or f"native-build exited {code}"
+            return Result(mod, status, detail[:DIAGNOSTIC_LIMIT])
         match = BUILD.search(diagnostic)
         if match is None:
             raise AuditError("native-build succeeded without identifying the build")
@@ -231,9 +240,76 @@ class Launcher:
         return Result(mod, "built")
 
 
-def evaluate(launcher, baseline, candidate, limit, deadline=float("inf")):
+class DockerProbes:
+    """One disposable container per attempt, including retries of the same SDK."""
+
+    def __init__(self, image, mirror, timeout, deadline):
+        self.image = image
+        self.mirror = mirror
+        self.timeout = timeout
+        self.deadline = deadline
+
+    def probe(self, installed_home, nightly, mod):
+        remaining = self.deadline - time.monotonic()
+        if remaining < 1:
+            raise AuditError("the comparison exhausted its time budget")
+        timeout = int(min(self.timeout, remaining))
+        name = f"nightly-mod-{uuid.uuid4().hex}"
+        docker = shutil.which('docker')
+        if not docker:
+            raise AuditError("Docker is required for isolated native builds")
+        command = [docker, "run", "--rm", "--name", name, "--init", "--cap-drop", "ALL",
+                   "--security-opt", "no-new-privileges", "--pids-limit", "512",
+                   "--mount", f"type=bind,src={self.mirror},dst=/sdk,readonly",
+                   "--mount", f"type=bind,src={installed_home},dst=/package,readonly",
+                   self.image, "python3", "-m", "tools.ci.nightly_mod_compat", "probe",
+                   "--version", nightly.version, "--mod", mod, "--timeout", str(timeout)]
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            try:
+                child = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                                       timeout=min(remaining, timeout + 15), check=False)
+            except subprocess.TimeoutExpired as error:
+                raise AuditError(f"isolated launcher timed out after {timeout} seconds") from error
+            finally:
+                # Killing the Docker client does not necessarily kill the container.
+                subprocess.run([docker, "rm", "-f", name], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=15, check=False)
+            if child.returncode:
+                stderr.seek(max(0, stderr.tell() - DIAGNOSTIC_LIMIT))
+                detail = stderr.read(DIAGNOSTIC_LIMIT).decode("utf-8", errors="replace").strip()
+                raise AuditError(detail or f"isolated worker exited {child.returncode}")
+            stdout.seek(0)
+            data = stdout.read(INDEX_LIMIT + 1)
+        if len(data) > INDEX_LIMIT:
+            raise AuditError("isolated worker returned an oversized result")
+        response = json.loads(data)
+        if not isinstance(response, dict) or response.get("id") != mod or response.get("status") not in (
+            "built", "failed", "exact", "unavailable",
+        ):
+            raise AuditError("isolated worker returned an invalid result")
+        diagnostic = response.get("diagnostic")
+        if not isinstance(diagnostic, str) or len(diagnostic) > DIAGNOSTIC_LIMIT:
+            raise AuditError("isolated worker returned an invalid diagnostic")
+        return Result(mod, response["status"], diagnostic)
+
+
+def run_probe(version, mod, timeout):
+    if not Path("/.dockerenv").is_file() or not MOD_ID.fullmatch(mod) or timeout < 1:
+        raise AuditError("a native build probe requires its isolated Docker worker")
+    root = Path("/work")
+    mirror = Path("/sdk")
+    nightly = Nightly.read(mirror, version)
+    launcher = Launcher(Path("/horizon-launcher"), root, mirror, timeout, time.monotonic() + timeout)
+    if any((launcher.home / "versions").glob("native-*")):
+        raise AuditError("the worker image already contains a native build")
+    nightly.stage(launcher.home)
+    home = root / "game"
+    shutil.copytree("/package", home, symlinks=True)
+    return launcher.probe(home, nightly, mod)
+
+
+def evaluate(launcher, worker, baseline, candidate, limit, deadline=float("inf")):
     baseline.stage(launcher.home)
-    candidate.stage(launcher.home)
     scratch = launcher.root / "game"
     code, diagnostic = launcher.command(scratch, "mods", "search", "--source", "horizon", "--everything")
     if code:
@@ -244,11 +320,10 @@ def evaluate(launcher, baseline, candidate, limit, deadline=float("inf")):
     for mod in projects[:limit]:
         if time.monotonic() >= deadline:
             break
-        # Installing uses the baseline's version/dependency solver. Both builds
-        # then see copies of that exact install, including enabled dependencies.
+        # Installing uses the baseline's version/dependency solver. Each worker
+        # gets the same installation as a read-only input and copies it locally.
         with tempfile.TemporaryDirectory(dir=launcher.root) as folder:
             base_home = Path(folder) / "baseline"
-            target_home = Path(folder) / "candidate"
             try:
                 code, diag = launcher.command(base_home, "instance", "version", "horizon", baseline.version)
                 if code:
@@ -270,20 +345,15 @@ def evaluate(launcher, baseline, candidate, limit, deadline=float("inf")):
                 if (pin := exact_pin(package)) and pin != candidate.commit:
                     rows.append(Result(mod, "exact", "the package requires its declared build"))
                     continue
-                shutil.copytree(base_home, target_home)
-                before = launcher.probe(base_home, baseline, mod)
+                before = worker.probe(base_home, baseline, mod)
                 if before.status != "built":
                     status = "baseline_failed" if before.status == "failed" else before.status
                     rows.append(Result(mod, status, before.diagnostic))
                     continue
-                code, diag = launcher.command(target_home, "instance", "version", "horizon", candidate.version)
-                if code:
-                    rows.append(Result(mod, "unavailable", diag))
-                    continue
-                after = launcher.probe(target_home, candidate, mod)
+                after = worker.probe(base_home, candidate, mod)
                 status = "regression" if after.status == "failed" else after.status
                 rows.append(Result(mod, status, after.diagnostic))
-            except (AuditError, ValueError, OSError, KeyError, zipfile.BadZipFile) as error:
+            except (AuditError, ValueError, OSError, KeyError, zipfile.BadZipFile, subprocess.TimeoutExpired) as error:
                 rows.append(Result(mod, "unavailable", str(error)[:DIAGNOSTIC_LIMIT]))
     return {"baseline": baseline.version, "candidate": candidate.version,
             "registry_sha256": hashlib.sha256(data).hexdigest(), "total": len(projects),
@@ -341,7 +411,7 @@ def summarize(report):
         if status == "unavailable":
             rows = rows[:20]
         for id_, diagnostic in rows:
-            lines.extend((f"<details><summary>{id_}</summary>", "", f"<pre>{safe_text(diagnostic[-1000:])}</pre>", "",
+            lines.extend((f"<details><summary>{id_}</summary>", "", f"<pre>{safe_text(diagnostic[:1000])}</pre>", "",
                           "</details>", ""))
         if len(rows) < len(statuses[status]):
             lines.append(f"Showing the first {len(rows)} incomplete comparisons.")
@@ -354,16 +424,24 @@ def main():
     run = sub.add_parser("run")
     run.add_argument("--launcher", type=Path, required=True)
     run.add_argument("--sdk-mirror", type=Path, required=True)
+    run.add_argument("--worker-image", required=True)
     run.add_argument("--baseline", required=True)
     run.add_argument("--candidate", required=True)
     run.add_argument("--timeout", type=int, default=180)
     run.add_argument("--budget", type=int, default=3600)
     run.add_argument("--limit", type=int)
+    probe = sub.add_parser("probe")
+    probe.add_argument("--version", required=True)
+    probe.add_argument("--mod", required=True)
+    probe.add_argument("--timeout", type=int, required=True)
     summary = sub.add_parser("summary")
     summary.add_argument("report", type=Path)
     summary.add_argument("--require-built", action="store_true")
     args = parser.parse_args()
     try:
+        if args.command == "probe":
+            print(json.dumps(asdict(run_probe(args.version, args.mod, args.timeout))))
+            return
         if args.command == "summary":
             report = read_json(args.report, RESULT_LIMIT)
             print(summarize(report), end="")
@@ -379,7 +457,8 @@ def main():
         with tempfile.TemporaryDirectory(prefix="nightly-mod-compat-") as directory:
             deadline = time.monotonic() + args.budget
             launcher = Launcher(args.launcher, Path(directory), args.sdk_mirror, args.timeout, deadline)
-            print(json.dumps(evaluate(launcher, baseline, candidate, args.limit, deadline)))
+            worker = DockerProbes(args.worker_image, args.sdk_mirror, args.timeout, deadline)
+            print(json.dumps(evaluate(launcher, worker, baseline, candidate, args.limit, deadline)))
     except (AuditError, ValueError, TypeError, KeyError, OSError) as error:
         parser.exit(1, f"nightly mod compatibility unavailable: {error}\n")
 

@@ -866,11 +866,14 @@ previous published SDK twice, to exercise the worker with a real signed SDK even
 For a worker-only dry run, dispatch `nightly-build.yml` with `mod_compat_smoke=true`. This route skips the
 game and SDK builds and needs neither the private game data nor signing keys. It also works on a fork.
 
-Package builds run in a non-root container on a disposable GitHub-hosted runner. The container can reach
-public dependency hosts. It receives the launcher and SDK inputs read only, with no repository checkout,
-GitHub token, release keys, host write mounts or saved compiler cache. Diagnostics are treated as untrusted
-text. The publishing job reads only its existing release inputs and proceeds once all release prerequisites
-succeed, even if the advisory job reports regressions or fails to complete. No mod-built files go into the release.
+The coordinator installs packages without building them. Every build attempt runs in a fresh non-root
+container on a disposable GitHub-hosted runner. The image contains the launcher and its verified Rust
+toolchain. The SDK mirror and staged packages are mounted read only. Each attempt gets its own writable
+launcher home and compiler caches, including when the smoke test uses the same SDK twice. The worker can
+reach public dependency hosts and has no checkout, GitHub token, release keys or writable host mounts.
+Diagnostics are treated as untrusted text. The publishing job reads only its existing release inputs and
+proceeds once all release prerequisites succeed, even if the advisory job reports regressions or fails to
+complete. No mod-built files go into the release.
 
 ### Trusted reviewers
 

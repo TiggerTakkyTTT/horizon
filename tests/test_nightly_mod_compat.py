@@ -59,7 +59,7 @@ class FakeLauncher:
         raise AssertionError(f"unexpected launcher command: {args}")
 
     def probe(self, home, nightly, mod):
-        assert self.games[home] == nightly.version
+        assert self.games[home] == BEFORE.version
         assert (home / "horizon-mods" / "dependency.hmod").read_bytes() == b"same dependency"
         assert (home / "horizon-native-mods" / f"{mod}.hmod").is_file()
         assert mod != "excluded", "exact pins should be excluded before invoking native-build"
@@ -69,7 +69,8 @@ class FakeLauncher:
         if nightly == AFTER:
             assert mod != "existing", "baseline failures cannot regress"
             if mod == "regression":
-                return audit.Result(mod, "failed", "error[E0425]: cannot find value")
+                linker_error = "error: linking with `cc` failed: exit status: 1"
+                return audit.Result(mod, audit.refusal_status(linker_error), linker_error)
             if mod == "new":
                 return audit.Result(mod, "exact", "requires a specific game build")
             if mod == "timed_out":
@@ -80,7 +81,8 @@ class FakeLauncher:
 class NightlyModCompatibilityTests(unittest.TestCase):
     def test_report_only_calls_a_new_failure_a_regression(self):
         with tempfile.TemporaryDirectory() as root:
-            report = audit.evaluate(FakeLauncher(Path(root)), BEFORE, AFTER, None)
+            launcher = FakeLauncher(Path(root))
+            report = audit.evaluate(launcher, launcher, BEFORE, AFTER, None)
         rows = {entry["id"]: entry["status"] for entry in report["results"]}
         self.assertEqual(rows, {
             "good": "built", "regression": "regression", "existing": "baseline_failed",
@@ -88,12 +90,13 @@ class NightlyModCompatibilityTests(unittest.TestCase):
         })
         summary = audit.summarize(report)
         self.assertIn("Built only on the baseline: 1", summary)
-        self.assertIn("error[E0425]: cannot find value", summary)
+        self.assertIn("error: linking with `cc` failed", summary)
         self.assertIn("compiler timed out", summary)
 
     def test_small_smoke_run_states_how_much_of_the_registry_it_skipped(self):
         with tempfile.TemporaryDirectory() as root:
-            report = audit.evaluate(FakeLauncher(Path(root)), BEFORE, AFTER, 2)
+            launcher = FakeLauncher(Path(root))
+            report = audit.evaluate(launcher, launcher, BEFORE, AFTER, 2)
         self.assertIn("Processed 2 of 7 listed native projects.", audit.summarize(report))
 
     def test_summary_quotes_worker_text_and_rejects_duplicate_results(self):
@@ -114,7 +117,37 @@ class NightlyModCompatibilityTests(unittest.TestCase):
         kind = audit.refusal_status("SDK sdk-bbbb has no verified index (offline)")
         self.assertEqual(kind, "unavailable")
         self.assertEqual(audit.refusal_status("error[E0308]: mismatched types"), "failed")
+        self.assertEqual(audit.refusal_status("error: linker `cc` not found"), "unavailable")
         self.assertEqual(audit.refusal_status("it uses the game's internals, so it works on exactly that build."), "exact")
+
+    def test_same_sdk_builds_start_two_containers_and_share_no_writable_mounts(self):
+        calls = []
+
+        def docker(command, **kwargs):
+            calls.append(command)
+            if command[1] == "run":
+                kwargs["stdout"].write(b'{"id": "test_mod", "status": "built", "diagnostic": ""}')
+            return subprocess.CompletedProcess(command, 0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            worker = audit.DockerProbes("worker", root / "mirror", 30, float("inf"))
+            with (patch("tools.ci.nightly_mod_compat.shutil.which", return_value="/usr/bin/docker"),
+                  patch("tools.ci.nightly_mod_compat.subprocess.run", side_effect=docker)):
+                first = worker.probe(root / "package", BEFORE, "test_mod")
+                second = worker.probe(root / "package", BEFORE, "test_mod")
+        self.assertEqual(first, second)
+        first_run, first_cleanup, second_run, second_cleanup = calls
+        names = []
+        for run, cleanup in ((first_run, first_cleanup), (second_run, second_cleanup)):
+            name = run[run.index("--name") + 1]
+            names.append(name)
+            self.assertEqual(cleanup[-1], name)
+            self.assertEqual([run[i + 1].split(",")[-1] for i, part in enumerate(run) if part == "--mount"],
+                             ["readonly", "readonly"])
+            self.assertIn("--rm", run)
+            self.assertNotIn("--env", run)
+        self.assertNotEqual(*names)
 
     def test_exact_nightly_version_must_match_the_full_sdk_commit(self):
         with tempfile.TemporaryDirectory() as root:
