@@ -1,5 +1,5 @@
 name: nightly build
-run-name: nightly build${{ (github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref != 'refs/heads/main')) && ' (dry run)' || ' (real)' }}${{ inputs.request && format(' (request {0})', inputs.request) || '' }}${{ inputs.base && format(' on {0}', inputs.base) || '' }}${{ inputs.off_main && ' (off main)' || '' }}
+run-name: nightly build${{ (github.event_name == 'workflow_dispatch' && (inputs.dry_run || inputs.mod_compat_smoke || github.ref != 'refs/heads/main')) && ' (dry run)' || ' (real)' }}${{ inputs.request && format(' (request {0})', inputs.request) || '' }}${{ inputs.base && format(' on {0}', inputs.base) || '' }}${{ inputs.off_main && ' (off main)' || '' }}
 # The Nightly, the only build Horizon ships since 2026-10-28 (docs/release-flow.md "Nightly"; Ludovic). When the batch
 # train decides (release.yml, with the commit as `base`), once a night, and when a trusted
 # reviewer asks (`/nightly 2640 2642`, nightly-command.yml), it builds main plus the pull requests the reviewers
@@ -46,6 +46,10 @@ on:
         description: Build and sign with a throwaway key, publish nothing
         type: boolean
         default: false
+      mod_compat_smoke:
+        description: Run only the advisory native mod worker using public SDKs
+        type: boolean
+        default: false
       issue:
         description: The issue or pull request whose `/nightly` comment asked for this build (answered there)
         type: string
@@ -77,10 +81,11 @@ concurrency:
   # pick is lost. A dry run (the `mode` step's rule: `dry_run`, or any dispatch off main) publishes nothing, so each
   # gets a group of its own: it never holds up a real cut (whose `sdk-publish` rerun queues in the shared group) and
   # never replaces it or another dry run as the waiting run (#18779).
-  group: nightly-build${{ (github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref != 'refs/heads/main')) && format('-dry-{0}', github.run_id) || '' }}
+  group: nightly-build${{ (github.event_name == 'workflow_dispatch' && (inputs.dry_run || inputs.mod_compat_smoke || github.ref != 'refs/heads/main')) && format('-dry-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 jobs:
   pick:
+    if: "!inputs.mod_compat_smoke"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -106,7 +111,7 @@ jobs:
           persist-credentials: false
       - id: mode
         # A dry run never publishes; a hand-started run off main is always one.
-        run: echo "dry_run=${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref != 'refs/heads/main') }}" >> "$GITHUB_OUTPUT"
+        run: echo "dry_run=${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run || inputs.mod_compat_smoke || github.ref != 'refs/heads/main') }}" >> "$GITHUB_OUTPUT"
       - id: pick
         env:
           GH_TOKEN: ${{ github.token }}
@@ -283,9 +288,12 @@ jobs:
   mod-compatibility:
     name: Published native mod compatibility (advisory)
     needs: [pick, sdk-index, sign]
+    if: >-
+      !cancelled() && (inputs.mod_compat_smoke ||
+      (needs.pick.result == 'success' && needs.sdk-index.result == 'success' && needs.sign.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 100
-    continue-on-error: true
+    continue-on-error: ${{ !inputs.mod_compat_smoke }}
     permissions:
       contents: read
     steps:
@@ -293,12 +301,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.pick.outputs.dry_run != 'true'
+        if: "!inputs.mod_compat_smoke && needs.pick.outputs.dry_run != 'true'"
         with:
           name: sdk-index
           path: ${{ runner.temp }}/mod-compat/candidate-index
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.pick.outputs.dry_run != 'true'
+        if: "!inputs.mod_compat_smoke && needs.pick.outputs.dry_run != 'true'"
         with:
           name: signature
           path: ${{ runner.temp }}/mod-compat/candidate-signature
@@ -307,7 +315,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE: nightly-${{ needs.pick.outputs.date }}-${{ needs.pick.outputs.short }}
           SHA: ${{ needs.pick.outputs.sha }}
-          MODE: ${{ needs.pick.outputs.dry_run == 'true' && 'smoke' || 'live' }}
+          MODE: ${{ (inputs.mod_compat_smoke || needs.pick.outputs.dry_run == 'true') && 'smoke' || 'live' }}
         run: bash tools/ci/nightly-mod-worker/stage.sh "$RUNNER_TEMP/mod-compat" "$CANDIDATE" "$SHA" "$MODE"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
         with:
@@ -320,13 +328,14 @@ jobs:
           docker build -t nightly-mod-worker tools/ci/nightly-mod-worker
       - name: Build published packages against both SDKs
         env:
-          DRY_RUN: ${{ needs.pick.outputs.dry_run }}
+          DRY_RUN: ${{ inputs.mod_compat_smoke || needs.pick.outputs.dry_run == 'true' }}
         run: |
           root="$RUNNER_TEMP/mod-compat"
           baseline=$(cat "$root/baseline")
           candidate=$(cat "$root/candidate")
           limit=()
-          if [[ "$DRY_RUN" == true ]]; then limit=(--limit 5); fi
+          proof=()
+          if [[ "$DRY_RUN" == true ]]; then limit=(--limit 5); proof=(--require-built); fi
           # Neither the repository, host credentials, host writable paths, nor
           # the GitHub runner environment are visible inside this container.
           trap 'docker rm -f nightly-mod-probe >/dev/null 2>&1 || true' EXIT
@@ -340,7 +349,7 @@ jobs:
               --mount "type=bind,src=$PWD/launcher/target/release/horizon-launcher,dst=/horizon-launcher,readonly" \
               nightly-mod-worker python3 -m tools.ci.nightly_mod_compat run --launcher /horizon-launcher --sdk-mirror /sdk \
               --baseline "$baseline" --candidate "$candidate" "${limit[@]}" > "$root/result.json" 2> "$root/worker.log"; then
-            python3 -m tools.ci.nightly_mod_compat summary "$root/result.json" >> "$GITHUB_STEP_SUMMARY"
+            python3 -m tools.ci.nightly_mod_compat summary "$root/result.json" "${proof[@]}" >> "$GITHUB_STEP_SUMMARY"
           else
             echo '### Published native mod compatibility unavailable (advisory)' >> "$GITHUB_STEP_SUMMARY"
             echo '::warning::The isolated mod check did not return a complete report.'

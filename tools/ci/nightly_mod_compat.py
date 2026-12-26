@@ -361,10 +361,14 @@ def main():
     run.add_argument("--limit", type=int)
     summary = sub.add_parser("summary")
     summary.add_argument("report", type=Path)
+    summary.add_argument("--require-built", action="store_true")
     args = parser.parse_args()
     try:
         if args.command == "summary":
-            print(summarize(read_json(args.report, RESULT_LIMIT)), end="")
+            report = read_json(args.report, RESULT_LIMIT)
+            print(summarize(report), end="")
+            if args.require_built and not any(row["status"] == "built" for row in report["results"]):
+                raise AuditError("the smoke sample did not build any mod on both SDKs")
             return
         if min(args.timeout, args.budget) < 1 or (args.limit is not None and args.limit < 1):
             parser.error("timeouts and limits must be positive")

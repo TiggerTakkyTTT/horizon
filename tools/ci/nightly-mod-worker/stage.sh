@@ -9,8 +9,6 @@ mode=${4:-live}
 [[ "$mode" == live || "$mode" == smoke ]]
 repo=${GITHUB_REPOSITORY:-horizon-rust/horizon}
 if [[ "$mode" == smoke ]]; then repo=horizon-rust/horizon; fi
-[[ "$sha" =~ ^[0-9a-f]{40}$ ]]
-[[ "$candidate" =~ ^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{7}$ && "$candidate" == *"${sha:0:7}" ]]
 
 title=$(gh release view nightly --repo "$repo" --json name --jq .name)
 if [[ ! "$title" =~ ^Nightly\ ([0-9]{4}-[0-9]{2}-[0-9]{2})\ ·\ ([0-9a-f]{7})$ ]]; then
@@ -19,7 +17,7 @@ if [[ ! "$title" =~ ^Nightly\ ([0-9]{4}-[0-9]{2}-[0-9]{2})\ ·\ ([0-9a-f]{7})$ ]
 fi
 baseline="nightly-${BASH_REMATCH[1]}-${BASH_REMATCH[2]}"
 mirror="$root/mirror"
-mkdir -p "$mirror/$baseline" "$mirror/$candidate"
+mkdir -p "$mirror/$baseline"
 gh release download nightly --repo "$repo" --dir "$mirror/$baseline" \
     --pattern sdk.json --pattern SHA256SUMS --pattern SHA256SUMS.v2.sig
 previous=$(python3 -c '
@@ -35,6 +33,9 @@ if [[ "$mode" == smoke ]]; then
     candidate=$baseline
     sha=$previous
 else
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+    [[ "$candidate" =~ ^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{7}$ && "$candidate" == *"${sha:0:7}" ]]
+    mkdir -p "$mirror/$candidate"
     cp "$root/candidate-index/sdk.json" "$mirror/$candidate/sdk.json"
     cp "$root/candidate-signature"/SHA256SUMS{,.v2.sig} "$mirror/$candidate/"
 fi

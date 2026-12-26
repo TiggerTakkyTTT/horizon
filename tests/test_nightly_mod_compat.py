@@ -157,7 +157,7 @@ else:
     (dest / "sdk.json").write_text(json.dumps({"build": {"commit": "a" * 40}}))
 ''')
             gh.chmod(0o755)
-            subprocess.run(["bash", str(stage), str(root), AFTER.version, AFTER.commit, "smoke"],
+            subprocess.run(["bash", str(stage), str(root), "", "", "smoke"],
                            env={"PATH": f"{root}:{os.defpath}"}, check=True, capture_output=True, text=True)
             self.assertEqual((root / "candidate").read_text().strip(), BEFORE.version)
             self.assertTrue((root / "mirror" / f"sdk-{BEFORE.commit}" / "sdk.json").is_file())

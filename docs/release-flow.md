@@ -863,6 +863,8 @@ refusal on the candidate. Mods that require an exact build, baseline failures, t
 results have separate counts. Read the coverage count before interpreting the report. The worker can finish
 with only part of the registry if it reaches its time budget. A dry run samples five projects against the
 previous published SDK twice, to exercise the worker with a real signed SDK even before a candidate is public.
+For a worker-only dry run, dispatch `nightly-build.yml` with `mod_compat_smoke=true`. This route skips the
+game and SDK builds and needs neither the private game data nor signing keys. It also works on a fork.
 
 Package builds run in a non-root container on a disposable GitHub-hosted runner. The container can reach
 public dependency hosts. It receives the launcher and SDK inputs read only, with no repository checkout,
