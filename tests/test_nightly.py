@@ -744,7 +744,7 @@ class ConcurrencyTests(unittest.TestCase):
         ])
         # Written out, so a rule changed in all three places at once still fails here.
         self.assertEqual(self.dry, "github.event_name == 'workflow_dispatch' && "
-                                   "(inputs.dry_run || inputs.mod_compat_smoke || github.ref != 'refs/heads/main')")
+                                   "(inputs.dry_run || github.ref != 'refs/heads/main')")
 
     def test_the_run_name_says_dry_run_or_real_and_keeps_the_request(self):
         run_name = self.build.split("\nrun-name: ", 1)[1].split("\n", 1)[0]
@@ -760,7 +760,8 @@ class ConcurrencyTests(unittest.TestCase):
         build = yaml.safe_load(self.build)
         worker = yaml.safe_load((WORKFLOWS / "nightly-mod-compat.yml").read_text())
         self.assertNotIn("pull_request", build[True])
-        self.assertEqual(set(worker[True]), {"pull_request", "workflow_call"})
+        self.assertNotIn("mod_compat_smoke", build[True]["workflow_dispatch"]["inputs"])
+        self.assertEqual(set(worker[True]), {"pull_request", "workflow_dispatch", "workflow_call"})
         self.assertEqual(worker["permissions"], {"contents": "read"})
         self.assertEqual(set(worker["jobs"]), {"mod-compatibility"})
         caller = build["jobs"]["mod-compatibility"]
@@ -769,8 +770,8 @@ class ConcurrencyTests(unittest.TestCase):
         job = worker["jobs"]["mod-compatibility"]
         for step in job["steps"]:
             if "download-artifact@" in step.get("uses", ""):
-                self.assertEqual(step["if"], "github.event_name != 'pull_request' && !inputs.smoke")
-        self.assertIn("github.event_name == 'pull_request'", job["steps"][-1]["env"]["DRY_RUN"])
+                self.assertEqual(step["if"], "inputs.candidate != '' && !inputs.smoke")
+        self.assertIn("inputs.candidate == ''", job["steps"][-1]["env"]["DRY_RUN"])
         self.assertIn("--require-built", job["steps"][-1]["run"])
 
     def test_publishing_waits_for_the_baseline_snapshot_without_waiting_for_mod_builds(self):

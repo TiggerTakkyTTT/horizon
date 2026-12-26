@@ -1,5 +1,5 @@
 name: nightly build
-run-name: nightly build${{ (github.event_name == 'workflow_dispatch' && (inputs.dry_run || inputs.mod_compat_smoke || github.ref != 'refs/heads/main')) && ' (dry run)' || ' (real)' }}${{ inputs.request && format(' (request {0})', inputs.request) || '' }}${{ inputs.base && format(' on {0}', inputs.base) || '' }}${{ inputs.off_main && ' (off main)' || '' }}
+run-name: nightly build${{ (github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref != 'refs/heads/main')) && ' (dry run)' || ' (real)' }}${{ inputs.request && format(' (request {0})', inputs.request) || '' }}${{ inputs.base && format(' on {0}', inputs.base) || '' }}${{ inputs.off_main && ' (off main)' || '' }}
 # The Nightly, the only build Horizon ships since 2026-10-28 (docs/release-flow.md "Nightly"; Ludovic). When the batch
 # train decides (release.yml, with the commit as `base`), once a night, and when a trusted
 # reviewer asks (`/nightly 2640 2642`, nightly-command.yml), it builds main plus the pull requests the reviewers
@@ -46,10 +46,6 @@ on:
         description: Build and sign with a throwaway key, publish nothing
         type: boolean
         default: false
-      mod_compat_smoke:
-        description: Run only the advisory native mod worker using public SDKs
-        type: boolean
-        default: false
       issue:
         description: The issue or pull request whose `/nightly` comment asked for this build (answered there)
         type: string
@@ -81,11 +77,10 @@ concurrency:
   # pick is lost. A dry run (the `mode` step's rule: `dry_run`, or any dispatch off main) publishes nothing, so each
   # gets a group of its own: it never holds up a real cut (whose `sdk-publish` rerun queues in the shared group) and
   # never replaces it or another dry run as the waiting run (#18779).
-  group: nightly-build${{ (github.event_name == 'workflow_dispatch' && (inputs.dry_run || inputs.mod_compat_smoke || github.ref != 'refs/heads/main')) && format('-dry-{0}', github.run_id) || '' }}
+  group: nightly-build${{ (github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref != 'refs/heads/main')) && format('-dry-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 jobs:
   pick:
-    if: "!inputs.mod_compat_smoke"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -111,7 +106,7 @@ jobs:
           persist-credentials: false
       - id: mode
         # A dry run never publishes; a hand-started run off main is always one.
-        run: echo "dry_run=${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run || inputs.mod_compat_smoke || github.ref != 'refs/heads/main') }}" >> "$GITHUB_OUTPUT"
+        run: echo "dry_run=${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref != 'refs/heads/main') }}" >> "$GITHUB_OUTPUT"
       - id: pick
         env:
           GH_TOKEN: ${{ github.token }}
@@ -288,7 +283,8 @@ jobs:
   mod-baseline:
     name: Save previous Nightly index
     needs: pick
-    if: needs.pick.outputs.build == 'true' && needs.pick.outputs.dry_run != 'true'
+    # A rerun must never replace the original baseline after publication.
+    if: github.run_attempt == '1' && needs.pick.outputs.build == 'true' && needs.pick.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     continue-on-error: true
@@ -313,23 +309,20 @@ jobs:
           path: ${{ runner.temp }}/mod-baseline
           if-no-files-found: error
           retention-days: 3
-          overwrite: true
 
   mod-compatibility:
     name: Published native mod compatibility (advisory)
     needs: [pick, sdk-index, sign, mod-baseline]
     if: >-
-      !cancelled() && (inputs.mod_compat_smoke ||
-      (needs.pick.result == 'success' && needs.sdk-index.result == 'success' && needs.sign.result == 'success' &&
-      (needs.pick.outputs.dry_run == 'true' || needs.mod-baseline.outputs.artifact != '')))
+      !cancelled() && needs.pick.result == 'success' && needs.sdk-index.result == 'success' && needs.sign.result == 'success' &&
+      (needs.pick.outputs.dry_run == 'true' || needs.mod-baseline.outputs.artifact != '')
     permissions:
       contents: read
     uses: ./.github/workflows/nightly-mod-compat.yml
     with:
       candidate: nightly-${{ needs.pick.outputs.date }}-${{ needs.pick.outputs.short }}
       commit: ${{ needs.pick.outputs.sha }}
-      smoke: ${{ inputs.mod_compat_smoke || needs.pick.outputs.dry_run == 'true' }}
-      required: ${{ inputs.mod_compat_smoke }}
+      smoke: ${{ needs.pick.outputs.dry_run == 'true' }}
 
   publish:
     needs: [pick, build, sdk-index, sign, mod-baseline]

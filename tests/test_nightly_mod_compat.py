@@ -311,6 +311,11 @@ else:
                                      label + " SHA256SUMS.v2.sig")
                     self.assertTrue((live / "mirror" / f"sdk-{commit}" / "sdk.json").is_file())
 
+            same = subprocess.run(["bash", str(stage), str(live), BEFORE.version, BEFORE.commit, "live"],
+                                  env=env, capture_output=True, text=True)
+            self.assertNotEqual(same.returncode, 0)
+            self.assertIn("the captured baseline is the candidate build", same.stderr)
+
     @unittest.skipUnless(os.name == "posix", "the isolated worker launches Linux executables")
     def test_successful_launcher_exit_still_has_to_include_the_requested_mod(self):
         with tempfile.TemporaryDirectory() as root:
@@ -331,12 +336,11 @@ folder = home / "versions" / tag
 folder.mkdir(parents=True, exist_ok=True)
 log = home / "native" / "build.log"
 log.parent.mkdir()
-records = [
-    {"id": "broken", "diagnostic": "error[E0308]: mismatched types"},
-    {"id": "unrelated", "diagnostic": "error[E0425]: missing symbol"},
-]
-log.write_text("".join("warning: native mod compile diagnostic: " + json.dumps(record) + chr(10)
-                       for record in records))
+diagnostics = log.parent / "compile-diagnostics"
+diagnostics.mkdir()
+(diagnostics / "mod-broken").write_text("error[E0308]: mismatched types")
+(diagnostics / "mod-unrelated").write_text("error[E0425]: missing symbol")
+log.write_text("successful retry output" * 10000)
 (folder / "native-mods.json").write_text(json.dumps({
     "horizon": "b" * 40,
     "mods": [{"id": "healthy"}],

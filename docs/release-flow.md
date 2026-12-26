@@ -871,8 +871,7 @@ five projects against the previous published SDK twice, exercising the worker wi
 Mods that need to compile patches against the game's source also require that source to be pinned in the
 signed releases list. A candidate with no source pin can still be checked for fit, but an attempted patch
 build on it is inconclusive until the source is pinned.
-For a worker-only dry run, dispatch `nightly-build.yml` with `mod_compat_smoke=true`. This route skips the
-game and SDK builds and needs neither the private game data nor signing keys. It also works on a fork.
+For a worker-only dry run, dispatch `nightly-mod-compat.yml`. It uses the signed public SDK and can run on a fork.
 Changes to the worker or its workflows run the same smoke test directly on the pull request, without starting
 the Nightly release workflow.
 
@@ -885,6 +884,8 @@ The report is a triage aid because package code can influence logs and results i
 Publication waits for the baseline snapshot attempt and the existing release prerequisites. It can proceed
 while the advisory builds run, and the report may arrive after the release. The advisory job has a 100-minute
 timeout including setup once the job starts. The publishing job uses only its existing release inputs.
+The first attempt captures the baseline. Retry the compatibility job to reuse that snapshot. A live comparison
+requires a baseline with a different SDK commit from the candidate.
 
 ### Trusted reviewers
 

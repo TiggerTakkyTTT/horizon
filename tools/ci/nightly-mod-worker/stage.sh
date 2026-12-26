@@ -33,13 +33,13 @@ if [[ "$mode" == smoke ]]; then
 else
     [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
     [[ "$candidate" =~ ^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{7}$ && "$candidate" == *"${sha:0:7}" ]]
-    if [[ "$candidate" == "$baseline" ]]; then
-        [[ "$previous" == "$sha" ]]
-    else
-        mkdir -p "$mirror/$candidate"
-        cp "$root/candidate-index/sdk.json" "$mirror/$candidate/sdk.json"
-        cp "$root/candidate-signature"/SHA256SUMS{,.v2.sig} "$mirror/$candidate/"
+    if [[ "$candidate" == "$baseline" || "$previous" == "$sha" ]]; then
+        echo 'No comparison: the captured baseline is the candidate build.' >&2
+        exit 1
     fi
+    mkdir -p "$mirror/$candidate"
+    cp "$root/candidate-index/sdk.json" "$mirror/$candidate/sdk.json"
+    cp "$root/candidate-signature"/SHA256SUMS{,.v2.sig} "$mirror/$candidate/"
 fi
 for commit in $(printf '%s\n' "$previous" "$sha" | sort -u); do
     mkdir -p "$mirror/sdk-$commit"
