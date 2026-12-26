@@ -1,8 +1,8 @@
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,16 +18,28 @@ AFTER = audit.Nightly("nightly-2026-12-24-bbbbbbb", "b" * 40, "26.4.1")
 
 
 class FakeLauncher:
-    def __init__(self, root):
+    def __init__(self, root, changed_dependency=False):
         self.root = root
         self.home = root / "launcher"
         self.games = {}
+        self.changed_dependency = changed_dependency
+        self.packages = {"dependency": b"same dependency"}
 
     def command(self, home, *args):
         if args[:2] == ("mods", "search"):
             ids = ("good", "regression", "existing", "excluded", "timed_out", "gone", "new")
+            for id_ in ids:
+                data = io.BytesIO()
+                with zipfile.ZipFile(data, "w") as archive:
+                    manifest = f'[native]\nhorizon = "{BEFORE.commit}"\n'
+                    if id_ == "excluded":
+                        manifest += "[[native.module]]\nid = 'local'\n"
+                    archive.writestr("horizon-mod.toml", manifest)
+                self.packages[id_] = data.getvalue()
             index = json.dumps({"projects": [
-                {"id": id_, "kind": "native-mod", "versions": [{}]} for id_ in ids
+                {"id": id_, "kind": "native-mod" if id_ in ids else "mod", "versions": [{
+                    "version": "1", "file": {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)},
+                }]} for id_, data in self.packages.items()
             ]}).encode()
             pin = hashlib.sha256(index).hexdigest()
             store = home / "mod-browser" / "v2"
@@ -43,18 +55,26 @@ class FakeLauncher:
             id_ = args[-1]
             if id_ == "gone":
                 return 1, "registry withdrew the package"
-            shutil.copytree(self.root / "game" / "mod-browser", home / "mod-browser")
-            directory = home / "horizon-native-mods"
-            directory.mkdir(parents=True)
-            with zipfile.ZipFile(directory / f"{id_}.hmod", "w") as archive:
-                manifest = f'[native]\nhorizon = "{BEFORE.commit}"\n'
-                if id_ == "excluded":
-                    manifest += "[[native.module]]\nid = 'local'\n"
-                archive.writestr("horizon-mod.toml", manifest)
-            # A dependency that needs to stay constant across the comparison.
-            content = home / "horizon-mods"
-            content.mkdir()
-            (content / "dependency.hmod").write_bytes(b"same dependency")
+            refreshed = json.loads(audit.registry_snapshot(self.root / "game"))
+            refreshed["projects"][0]["downloads"] = 123
+            data = json.dumps(refreshed).encode()
+            pin = hashlib.sha256(data).hexdigest()
+            store = home / "mod-browser" / "v2"
+            store.mkdir(parents=True)
+            (store / "record.json").write_text(json.dumps({"index": {"sha256": pin, "size": len(data)}}))
+            (store / f"index-{pin}.json").write_bytes(data)
+            entries = []
+            for name, folder in ((id_, "horizon-native-mods"), ("dependency", "horizon-mods")):
+                relative = f"{folder}/{name}.hmod"
+                path = home / relative
+                path.parent.mkdir(parents=True)
+                data = self.packages[name]
+                if name == "dependency" and self.changed_dependency:
+                    data = b"new dependency"
+                path.write_bytes(data)
+                entries.append({"source": "horizon", "project": name, "version": "1", "file": relative,
+                                "checksum": f"SHA-256:{hashlib.sha256(data).hexdigest()}"})
+            (home / "mod-browser.json").write_text(json.dumps({"entries": entries}))
             return 0, ""
         raise AssertionError(f"unexpected launcher command: {args}")
 
@@ -99,6 +119,22 @@ class NightlyModCompatibilityTests(unittest.TestCase):
             report = audit.evaluate(launcher, launcher, BEFORE, AFTER, 2)
         self.assertIn("Processed 2 of 7 listed native projects.", audit.summarize(report))
 
+    def test_refreshed_registry_cannot_swap_a_dependency(self):
+        with tempfile.TemporaryDirectory() as root:
+            launcher = FakeLauncher(Path(root), changed_dependency=True)
+            report = audit.evaluate(launcher, launcher, BEFORE, AFTER, 1)
+        row = report["results"][0]
+        self.assertEqual(row["status"], "unavailable")
+        self.assertIn("dependency: the selected package is outside", row["diagnostic"])
+
+    def test_cross_game_run_explains_why_no_packages_were_compared(self):
+        older_game = audit.Nightly(BEFORE.version, BEFORE.commit, "26.3")
+        with tempfile.TemporaryDirectory() as root:
+            launcher = FakeLauncher(Path(root))
+            report = audit.evaluate(launcher, launcher, older_game, AFTER, None)
+        self.assertEqual(report["results"], [])
+        self.assertIn("cross-version comparison (26.3 to 26.4.1)", audit.summarize(report))
+
     def test_summary_quotes_worker_text_and_rejects_duplicate_results(self):
         row = {"id": "test_mod", "status": "regression", "diagnostic": "</pre>\x1b<script>alert(1)</script>"}
         report = {
@@ -118,6 +154,8 @@ class NightlyModCompatibilityTests(unittest.TestCase):
         self.assertEqual(kind, "unavailable")
         self.assertEqual(audit.refusal_status("error[E0308]: mismatched types"), "failed")
         self.assertEqual(audit.refusal_status("error: linker `cc` not found"), "unavailable")
+        self.assertEqual(audit.refusal_status("error: cannot find macro `old_hook`\n --> src/lib.rs:1:1\n"), "failed")
+        self.assertEqual(audit.refusal_status("error: unexpected field\n --> Cargo.toml:1:1\n"), "unavailable")
         self.assertEqual(audit.refusal_status("it uses the game's internals, so it works on exactly that build."), "exact")
 
     def test_same_sdk_builds_start_two_containers_and_share_no_writable_mounts(self):

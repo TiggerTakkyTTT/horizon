@@ -853,10 +853,12 @@ commit's source to build them ([modding/src/how-to/native-mods.md](modding/src/h
 After signing a Nightly and before publishing it, the advisory job compares the previous Nightly's SDK with
 the candidate's Linux x86-64 client SDK. It takes one snapshot of the launcher-verified registry. For each
 listed native mod it uses the launcher's normal install and dependency selection on the baseline. It copies
-that installation before building, so both builds see the same package version and dependencies. If the
-signed registry changes during installation, that comparison is marked unavailable. The
-launcher verifies the SDK signatures and runs its usual native build and fit checks. The worker never starts
-the game. Its temporary launcher home has only the metadata a compile needs and contains no prepared game data.
+that installation before building, so both builds see the same package version and dependencies. Each
+installed package must match a version and checksum from the starting snapshot. Changes to download and
+star counts do not affect the comparison. The launcher's installer filters packages by its compiled game
+version, so the report leaves comparisons across Minecraft versions inconclusive. The launcher verifies the
+SDK signatures and runs its usual native build and fit checks. The worker never starts the game. Its temporary
+launcher home contains only the metadata needed to compile and no prepared game data.
 
 The Actions job summary names mods that built on the baseline and then reported a compiler error or a fit
 refusal on the candidate. Mods that require an exact build, baseline failures, timeouts and inconclusive

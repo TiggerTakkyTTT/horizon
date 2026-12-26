@@ -33,8 +33,12 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 VERSION = re.compile(r"nightly-\d{4}-\d{2}-\d{2}-[0-9a-f]{7}")
 GAME = re.compile(r"[0-9]+(?:\.[0-9]+){1,3}")
 BUILD = re.compile(r"(?m)^(native-[0-9a-f]{7}-[0-9a-f]{12}) built and selected for its instance\.")
-COMPILER_FAILURE = re.compile(r"\berror(?:\[E\d{4}\]:|: linking with [^\n]+ failed\b)")
+COMPILER_FAILURE = re.compile(
+    r"\berror(?:\[E\d{4}\]:|: linking with [^\n]+ failed\b)"
+    r"|(?m:^error: [^\n]+\n[ \t]*--> [^\n]+\.rs:\d+:\d+\s*$)"
+)
 NATIVE_PACKAGES = "horizon-native-mods"
+PACKAGE_DIRS = (NATIVE_PACKAGES, "horizon-mods")
 
 
 class AuditError(Exception):
@@ -117,6 +121,49 @@ def native_ids(index):
     if len(ids) != len(set(ids)) or any(not MOD_ID.fullmatch(id_) for id_ in ids):
         raise AuditError("the registry contains duplicate or invalid native package IDs")
     return sorted(ids)
+
+
+def registry_packages(index):
+    revoked = {(entry["id"], entry.get("sha256")) for entry in index.get("revoked", [])}
+    return {
+        (project["id"], version["version"], version["file"]["sha256"], version["file"]["size"])
+        for project in index["projects"] if project["kind"] in ("mod", "native-mod")
+        for version in project.get("versions", [])
+        if (project["id"], None) not in revoked
+        and (project["id"], version["file"]["sha256"]) not in revoked
+    }
+
+
+def verify_install(home, requested, packages):
+    """Match the exact installed payloads to the starting signed snapshot.
+
+    The launcher still handles version selection, verification and takedowns
+    against the current signed registry. Ignore unrelated index metadata.
+    """
+    installed = {}
+    for entry in read_json(home / "mod-browser.json")["entries"]:
+        id_ = entry["project"]
+        if entry["source"] != "horizon" or not MOD_ID.fullmatch(id_) or id_ in installed:
+            raise AuditError("unexpected package entry in the launcher's install receipt")
+        relative = Path(entry["file"])
+        if (len(relative.parts) != 2 or relative.parts[0] not in PACKAGE_DIRS
+                or relative.name != f"{id_}.hmod"):
+            raise AuditError(f"{id_}: unexpected package path in the install receipt")
+        path = home / relative
+        if path.is_symlink() or not path.is_file() or path.parent.is_symlink():
+            raise AuditError(f"{id_}: the installed package is missing or is a symlink")
+        algorithm, _, digest = entry["checksum"].partition(":")
+        if algorithm != "SHA-256" or (id_, entry["version"], digest, path.stat().st_size) not in packages:
+            raise AuditError(f"{id_}: the selected package is outside the starting registry snapshot")
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                raise AuditError(f"{id_}: the installed bytes differ from the verified package")
+        installed[id_] = path
+    if set(installed.values()) != {path for directory in PACKAGE_DIRS for path in (home / directory).glob("*.hmod")}:
+        raise AuditError("the package directory and the install receipt disagree")
+    if requested not in installed or installed[requested].parent.name != NATIVE_PACKAGES:
+        raise AuditError("the launcher did not install the requested native source package")
+    return installed[requested]
 
 
 def exact_pin(package):
@@ -315,7 +362,17 @@ def evaluate(launcher, worker, baseline, candidate, limit, deadline=float("inf")
     if code:
         raise AuditError(f"could not refresh the verified registry: {diagnostic}")
     data = registry_snapshot(scratch)
-    projects = native_ids(json.loads(data))
+    index = json.loads(data)
+    projects = native_ids(index)
+    report = {"baseline": baseline.version, "candidate": candidate.version,
+              "registry_sha256": hashlib.sha256(data).hexdigest(), "total": len(projects), "results": []}
+    # The catalog installer filters against the launcher's compiled game
+    # version, even when an instance is pinned to a different Nightly.
+    if baseline.game != candidate.game or baseline.game != lab.VERSION:
+        report["scope_note"] = (f"The launcher catalog targets Minecraft {lab.VERSION}. It cannot select baseline "
+                                f"packages for a cross-version comparison ({baseline.game} to {candidate.game}).")
+        return report
+    packages = registry_packages(index)
     rows = []
     for mod in projects[:limit]:
         if time.monotonic() >= deadline:
@@ -333,15 +390,7 @@ def evaluate(launcher, worker, baseline, candidate, limit, deadline=float("inf")
                 if code:
                     rows.append(Result(mod, "unavailable", diag))
                     continue
-                # Keep the real registry reader and its authorized download
-                # bases. An override file would discard that authorization.
-                if registry_snapshot(base_home) != data:
-                    rows.append(Result(mod, "unavailable", "the registry changed during this comparison"))
-                    continue
-                package = base_home / NATIVE_PACKAGES / f"{mod}.hmod"
-                if not package.is_file():
-                    rows.append(Result(mod, "unavailable", "the launcher did not install a native source package"))
-                    continue
+                package = verify_install(base_home, mod, packages)
                 if (pin := exact_pin(package)) and pin != candidate.commit:
                     rows.append(Result(mod, "exact", "the package requires its declared build"))
                     continue
@@ -355,9 +404,8 @@ def evaluate(launcher, worker, baseline, candidate, limit, deadline=float("inf")
                 rows.append(Result(mod, status, after.diagnostic))
             except (AuditError, ValueError, OSError, KeyError, zipfile.BadZipFile, subprocess.TimeoutExpired) as error:
                 rows.append(Result(mod, "unavailable", str(error)[:DIAGNOSTIC_LIMIT]))
-    return {"baseline": baseline.version, "candidate": candidate.version,
-            "registry_sha256": hashlib.sha256(data).hexdigest(), "total": len(projects),
-            "results": [asdict(row) for row in rows]}
+    report["results"] = [asdict(row) for row in rows]
+    return report
 
 
 def safe_text(value):
@@ -395,6 +443,10 @@ def summarize(report):
         f"Processed {len(seen)} of {total} listed native projects.",
         "",
     ]
+    if note := report.get("scope_note"):
+        if not isinstance(note, str) or len(note) > DIAGNOSTIC_LIMIT:
+            raise AuditError("invalid comparison scope note")
+        lines.extend((f"<p>{safe_text(note)}</p>", ""))
     for status, label in (
         ("built", "Built on both SDKs"),
         ("regression", "Built only on the baseline"),
