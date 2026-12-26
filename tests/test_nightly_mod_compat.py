@@ -156,7 +156,41 @@ class NightlyModCompatibilityTests(unittest.TestCase):
         self.assertEqual(audit.refusal_status("error: linker `cc` not found"), "unavailable")
         self.assertEqual(audit.refusal_status("error: cannot find macro `old_hook`\n --> src/lib.rs:1:1\n"), "failed")
         self.assertEqual(audit.refusal_status("error: unexpected field\n --> Cargo.toml:1:1\n"), "unavailable")
+        for diagnostic in (
+            "error[E0463]: can't find crate for `std`\n --> src/lib.rs:1:1",
+            "error[E0514]: found crate compiled by an incompatible version of rustc",
+            "error: linking with `cc` failed: exit status: 1\nNo space left on device",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertEqual(audit.refusal_status(diagnostic), "unavailable")
         self.assertEqual(audit.refusal_status("it uses the game's internals, so it works on exactly that build."), "exact")
+
+    def test_mod_omitted_because_of_a_dependency_inherits_the_actual_failure(self):
+        rows = [
+            {"id": "root", "why": "needs", "with": "middle"},
+            {"id": "middle", "why": "needs", "with": "broken"},
+            {"id": "broken", "why": "did-not-build", "with": "error[E0308]: mismatched types"},
+        ]
+        result = audit.left_out_result("root", rows)
+        self.assertEqual(result.status, "failed")
+        self.assertIn("root -> middle -> broken", result.diagnostic)
+        self.assertIn("mismatched types", result.diagnostic)
+        rows[-1]["with"] = "error[E0463]: can't find crate for `std`"
+        self.assertEqual(audit.left_out_result("root", rows).status, "unavailable")
+        rows[-1] = {"id": "broken", "why": "newer", "with": "One thing this package uses changed there."}
+        self.assertEqual(audit.left_out_result("root", rows).status, "failed")
+        rows[-1] = {"id": "broken", "why": "needs", "with": "root"}
+        with self.assertRaisesRegex(audit.AuditError, "cyclic dependency refusal"):
+            audit.left_out_result("root", rows)
+
+    def test_early_failure_summary_keeps_only_a_safe_bounded_log_excerpt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "worker.log"
+            log.write_text("old diagnostic\n" + "x" * audit.DIAGNOSTIC_LIMIT + "\n<registry refused>\x1b\n")
+            summary = audit.failure_summary(log)
+        self.assertNotIn("old diagnostic", summary)
+        self.assertNotIn("\x1b", summary)
+        self.assertIn("&lt;registry refused&gt;", summary)
 
     def test_same_sdk_builds_start_two_containers_and_share_no_writable_mounts(self):
         calls = []

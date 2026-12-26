@@ -34,9 +34,13 @@ VERSION = re.compile(r"nightly-\d{4}-\d{2}-\d{2}-[0-9a-f]{7}")
 GAME = re.compile(r"[0-9]+(?:\.[0-9]+){1,3}")
 BUILD = re.compile(r"(?m)^(native-[0-9a-f]{7}-[0-9a-f]{12}) built and selected for its instance\.")
 COMPILER_FAILURE = re.compile(
-    r"\berror(?:\[E\d{4}\]:|: linking with [^\n]+ failed\b)"
+    r"\berror(?:\[(?P<code>E\d{4})\]:|: linking with [^\n]+ failed\b)"
     r"|(?m:^error: [^\n]+\n[ \t]*--> [^\n]+\.rs:\d+:\d+\s*$)"
 )
+# Keep in step with the launcher's native_mods/culprit.rs. These describe
+# compiler/toolchain libraries, even when rustc points to a source line.
+TOOLCHAIN_ERRORS = {"E0460", "E0461", "E0462", "E0463", "E0464", "E0514", "E0786"}
+COMPUTER_ERRORS = ("internal compiler error", "LLVM ERROR", "No space left on device", "memory allocation of")
 NATIVE_PACKAGES = "horizon-native-mods"
 PACKAGE_DIRS = (NATIVE_PACKAGES, "horizon-mods")
 
@@ -183,18 +187,25 @@ def exact_pin(package):
     return None
 
 
+def compiler_failure(diagnostic):
+    return next((match for match in COMPILER_FAILURE.finditer(diagnostic)
+                 if match.group("code") not in TOOLCHAIN_ERRORS), None)
+
+
 def refusal_status(diagnostic):
     """Only a concrete compiler or launcher fit diagnostic establishes a regression.
 
     Other refusals may be downloads, an unsupported SDK or a broken toolchain.
     Keep those visible without attributing them to the candidate's API.
     """
-    if COMPILER_FAILURE.search(diagnostic):
+    if any(reason in diagnostic for reason in COMPUTER_ERRORS):
+        return "unavailable"
+    if compiler_failure(diagnostic):
         return "failed"
     if any(reason in diagnostic for reason in (
         "so it works on exactly that build",
-        "package doesn't list the game code it touches",
-        "package doesn't say what it uses",
+        "doesn't list the game code it touches",
+        "doesn't say what it uses",
     )):
         return "exact"
     if any(reason in diagnostic for reason in (
@@ -202,6 +213,32 @@ def refusal_status(diagnostic):
     )):
         return "failed"
     return "unavailable"
+
+
+def left_out_result(mod, rows):
+    """Attribute a package omitted because of a dependency to the terminal refusal."""
+    entries = {entry["id"]: entry for entry in rows}
+    if mod not in entries:
+        return None
+    if len(entries) != len(rows):
+        raise AuditError("the build record repeats a left-out package")
+    chain = [mod]
+    seen = {mod}
+    entry = entries[mod]
+    while entry.get("why") == "needs":
+        needed = entry.get("with")
+        if not isinstance(needed, str) or needed in seen or needed not in entries:
+            raise AuditError("the build record has an incomplete or cyclic dependency refusal")
+        seen.add(needed)
+        chain.append(needed)
+        entry = entries[needed]
+    detail = str(entry.get("with") or entry.get("why") or "the launcher left this mod out")
+    status = refusal_status(detail)
+    if status == "unavailable" and entry.get("why") in ("unfit", "newer"):
+        status = "failed"
+    if len(chain) > 1:
+        detail = f"Required dependency chain: {' -> '.join(chain)}\n{detail}"
+    return Result(mod, status, detail[:DIAGNOSTIC_LIMIT])
 
 
 class Launcher:
@@ -266,7 +303,7 @@ class Launcher:
             log_tail = text_tail(build_log, 128 << 10) if build_log.is_file() else ""
             evidence = diagnostic + "\n" + log_tail
             status = refusal_status(evidence)
-            compiler_error = COMPILER_FAILURE.search(evidence)
+            compiler_error = compiler_failure(evidence)
             if compiler_error and status == "failed":
                 detail = evidence[compiler_error.start():]
             else:
@@ -278,10 +315,8 @@ class Launcher:
         result = read_json(self.home / "versions" / match[1] / "native-mods.json")
         if result.get("horizon") != nightly.commit:
             raise AuditError("native-build selected a different SDK")
-        for left in result.get("left_out", []):
-            if left.get("id") == mod:
-                detail = str(left.get("with") or left.get("why") or "the launcher left this mod out")
-                return Result(mod, refusal_status(detail), detail[:DIAGNOSTIC_LIMIT])
+        if left := left_out_result(mod, result.get("left_out", [])):
+            return left
         if mod not in {entry["id"] for entry in result["mods"]}:
             raise AuditError("the selected native build did not account for the package")
         return Result(mod, "built")
@@ -414,6 +449,12 @@ def safe_text(value):
     return html.escape("".join(c for c in value if c.isprintable() or c in "\n\t"))
 
 
+def failure_summary(log):
+    detail = safe_text(text_tail(log)) if log.is_file() else ""
+    return ("### Published native mod compatibility unavailable (advisory)\n\n"
+            + (f"<pre>{detail}</pre>\n" if detail else "The worker exited before producing a report.\n"))
+
+
 def summarize(report):
     if not isinstance(report, dict):
         raise AuditError("invalid worker report")
@@ -489,10 +530,15 @@ def main():
     summary = sub.add_parser("summary")
     summary.add_argument("report", type=Path)
     summary.add_argument("--require-built", action="store_true")
+    failed = sub.add_parser("failure-summary")
+    failed.add_argument("log", type=Path)
     args = parser.parse_args()
     try:
         if args.command == "probe":
             print(json.dumps(asdict(run_probe(args.version, args.mod, args.timeout))))
+            return
+        if args.command == "failure-summary":
+            print(failure_summary(args.log), end="")
             return
         if args.command == "summary":
             report = read_json(args.report, RESULT_LIMIT)

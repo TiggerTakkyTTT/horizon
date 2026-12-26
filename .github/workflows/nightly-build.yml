@@ -350,7 +350,7 @@ jobs:
               --baseline "$baseline" --candidate "$candidate" "${limit[@]}" > "$root/result.json" 2> "$root/worker.log"; then
             python3 -m tools.ci.nightly_mod_compat summary "$root/result.json" "${proof[@]}" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo '### Published native mod compatibility unavailable (advisory)' >> "$GITHUB_STEP_SUMMARY"
+            python3 -m tools.ci.nightly_mod_compat failure-summary "$root/worker.log" >> "$GITHUB_STEP_SUMMARY"
             echo '::warning::The isolated mod check did not return a complete report.'
             exit 1
           fi

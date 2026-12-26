@@ -861,10 +861,14 @@ SDK signatures and runs its usual native build and fit checks. The worker never 
 launcher home contains only the metadata needed to compile and no prepared game data.
 
 The Actions job summary names mods that built on the baseline and then reported a compiler error or a fit
-refusal on the candidate. Mods that require an exact build, baseline failures, timeouts and inconclusive
-results have separate counts. Read the coverage count before interpreting the report. The worker can finish
+refusal on the candidate. If a required dependency failed, the summary includes the dependency chain.
+The report separates exact-build packages and baseline failures from inconclusive comparisons, including
+toolchain failures and timeouts. Read the coverage count before interpreting the report. The worker can finish
 with only part of the registry if it reaches its time budget. A dry run samples five projects against the
 previous published SDK twice, to exercise the worker with a real signed SDK even before a candidate is public.
+Mods that need to compile patches against the game's source also require that source to be pinned in the
+signed releases list. A candidate with no source pin can still be checked for fit, but an attempted patch
+build on it is inconclusive until the source is pinned.
 For a worker-only dry run, dispatch `nightly-build.yml` with `mod_compat_smoke=true`. This route skips the
 game and SDK builds and needs neither the private game data nor signing keys. It also works on a fork.
 
