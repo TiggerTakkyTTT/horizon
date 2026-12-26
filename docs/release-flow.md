@@ -871,6 +871,8 @@ signed releases list. A candidate with no source pin can still be checked for fi
 build on it is inconclusive until the source is pinned.
 For a worker-only dry run, dispatch `nightly-build.yml` with `mod_compat_smoke=true`. This route skips the
 game and SDK builds and needs neither the private game data nor signing keys. It also works on a fork.
+Changes to the worker or its workflows run the same smoke test directly on the pull request, without starting
+the Nightly release workflow.
 
 The coordinator installs packages without building them. Every build attempt runs in a fresh non-root
 container on a disposable GitHub-hosted runner. The image contains the launcher and its verified Rust

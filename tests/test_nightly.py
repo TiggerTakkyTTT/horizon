@@ -756,6 +756,23 @@ class ConcurrencyTests(unittest.TestCase):
                          "${{ inputs.base && format(' on {0}', inputs.base) || '' }}"
                          "${{ inputs.off_main && ' (off main)' || '' }}")
 
+    def test_pr_mod_smoke_uses_public_inputs_without_a_release_job(self):
+        build = yaml.safe_load(self.build)
+        worker = yaml.safe_load((WORKFLOWS / "nightly-mod-compat.yml").read_text())
+        self.assertNotIn("pull_request", build[True])
+        self.assertEqual(set(worker[True]), {"pull_request", "workflow_call"})
+        self.assertEqual(worker["permissions"], {"contents": "read"})
+        self.assertEqual(set(worker["jobs"]), {"mod-compatibility"})
+        caller = build["jobs"]["mod-compatibility"]
+        self.assertEqual(caller["uses"], "./.github/workflows/nightly-mod-compat.yml")
+        self.assertNotIn("secrets", caller)
+        job = worker["jobs"]["mod-compatibility"]
+        for step in job["steps"]:
+            if "download-artifact@" in step.get("uses", ""):
+                self.assertEqual(step["if"], "github.event_name != 'pull_request' && !inputs.smoke")
+        self.assertIn("github.event_name == 'pull_request'", job["steps"][-1]["env"]["DRY_RUN"])
+        self.assertIn("--require-built", job["steps"][-1]["run"])
+
     def test_dispatch_finds_its_own_run_not_one_whose_base_names_its_request(self):
         runs = [
             {"displayTitle": "nightly build (real) on 2640-1795140000 (request 2640-1795140000)", "url": "u/base"},
