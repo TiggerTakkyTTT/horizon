@@ -292,12 +292,27 @@ assert sys.argv[1:] == ["native-build", "--version", "nightly-2026-12-24-bbbbbbb
 assert "GH_TOKEN" not in os.environ
 assert os.environ["HORIZON_NO_AUDIO"] == "1"
 tag = "native-bbbbbbb-123456789abc"
-folder = Path(os.environ["HORIZON_LAUNCHER_HOME"]) / "versions" / tag
+home = Path(os.environ["HORIZON_LAUNCHER_HOME"])
+folder = home / "versions" / tag
 folder.mkdir(parents=True, exist_ok=True)
+log = home / "native" / "build.log"
+log.parent.mkdir()
+records = [
+    {"id": "broken", "diagnostic": "error[E0308]: mismatched types"},
+    {"id": "unrelated", "diagnostic": "error[E0425]: missing symbol"},
+]
+log.write_text("".join("warning: native mod compile diagnostic: " + json.dumps(record) + chr(10)
+                       for record in records))
 (folder / "native-mods.json").write_text(json.dumps({
     "horizon": "b" * 40,
-    "mods": [{"id": "dependency"}],
-    "left_out": [{"id": "test_mod", "why": "did-not-build", "with": "error[E0308]: mismatched types"}],
+    "mods": [{"id": "healthy"}],
+    "left_out": [
+        {"id": "test_mod", "why": "needs", "with": "broken"},
+        {"id": "broken", "why": "did-not-build", "with": (
+            "broken is switched off here: its code doesn't fit this version of Horizon. "
+            "Ask its author for an update."
+        )},
+    ],
 }))
 print(f"{tag} built and selected for its instance.")
 ''')
@@ -305,7 +320,10 @@ print(f"{tag} built and selected for its instance.")
             launcher = audit.Launcher(executable, root, root / "sdk", 30, float("inf"))
             with patch.dict(os.environ, {"GH_TOKEN": "test-runner-token"}):
                 actual = launcher.probe(root / "game", AFTER, "test_mod")
-        self.assertEqual(actual, audit.Result("test_mod", "failed", "error[E0308]: mismatched types"))
+        self.assertEqual(actual.status, "failed")
+        self.assertIn("test_mod -> broken", actual.diagnostic)
+        self.assertIn("error[E0308]: mismatched types", actual.diagnostic)
+        self.assertNotIn("error[E0425]", actual.diagnostic)
 
 
 if __name__ == "__main__":

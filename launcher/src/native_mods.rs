@@ -3042,6 +3042,15 @@ fn pipeline(
             .map(|b| {
                 let own = found.error.as_ref().unwrap_or(&e);
                 let why = culprit::reason(own, &b.manifest.id);
+                // A successful retry still needs the compiler error for the
+                // Nightly comparison. Attribute it only to a single culprit.
+                if failed.len() == 1 && culprit::code_only(own) {
+                    let record = serde_json::json!({
+                        "id": b.manifest.id,
+                        "diagnostic": own.chars().take(4000).collect::<String>(),
+                    });
+                    log_warning(&format!("native mod compile diagnostic: {record}"));
+                }
                 LeftOut::new(b, isolate::Why::DidNotBuild(Some(why)))
             })
             .collect();

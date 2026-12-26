@@ -862,6 +862,8 @@ launcher home contains only the metadata needed to compile and no prepared game 
 
 The Actions job summary names mods that built on the baseline and then reported a compiler error or a fit
 refusal on the candidate. If a required dependency failed, the summary includes the dependency chain.
+When a partial build succeeds after the launcher identifies one mod that failed to compile, the report
+includes the compiler error it recorded for that mod.
 The report separates exact-build packages and baseline failures from inconclusive comparisons, including
 toolchain failures and timeouts. Read the coverage count before interpreting the report. The worker can finish
 with only part of the registry if it reaches its time budget. A dry run samples five projects against the
@@ -879,9 +881,11 @@ container on a disposable GitHub-hosted runner. The image contains the launcher 
 toolchain. The SDK mirror and staged packages are mounted read only. Each attempt gets its own writable
 launcher home and compiler caches, including when the smoke test uses the same SDK twice. The worker can
 reach public dependency hosts and has no checkout, GitHub token, release keys or writable host mounts.
-Diagnostics are treated as untrusted text. The publishing job reads only its existing release inputs and
-proceeds once all release prerequisites succeed, even if the advisory job reports regressions or fails to
-complete. No mod-built files go into the release.
+The report is a triage aid because package code can influence logs and results in its own build container.
+Publication waits for the compatibility job to finish or time out so the report can be read before release.
+The job timeout is 100 minutes, including setup once the job starts. The publishing job reads only its
+existing release inputs and proceeds once the release prerequisites succeed, including when the advisory
+job reports regressions or fails. No mod-built files go into the release.
 
 ### Trusted reviewers
 

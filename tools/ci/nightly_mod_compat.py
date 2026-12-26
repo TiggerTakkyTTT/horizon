@@ -215,7 +215,27 @@ def refusal_status(diagnostic):
     return "unavailable"
 
 
-def left_out_result(mod, rows):
+def partial_compile_diagnostic(build_log, mod):
+    prefix = "warning: native mod compile diagnostic: "
+    if not build_log or not build_log.is_file():
+        return ""
+    for line in reversed(text_tail(build_log, 128 << 10).splitlines()):
+        if not line.startswith(prefix):
+            continue
+        try:
+            record = json.loads(line[len(prefix):])
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(record, dict) or record.get("id") != mod:
+            continue
+        diagnostic = record.get("diagnostic")
+        if isinstance(diagnostic, str) and refusal_status(diagnostic) == "failed":
+            if error := compiler_failure(diagnostic):
+                return diagnostic[error.start():]
+    return ""
+
+
+def left_out_result(mod, rows, build_log=None):
     """Attribute a package omitted because of a dependency to the terminal refusal."""
     entries = {entry["id"]: entry for entry in rows}
     if mod not in entries:
@@ -243,6 +263,8 @@ def left_out_result(mod, rows):
         "Ask its author for an update."
     ):
         status = "failed"
+        if diagnostic := partial_compile_diagnostic(build_log, chain[-1]):
+            detail = f"{detail}\n{diagnostic}"
     if len(chain) > 1:
         detail = f"Required dependency chain: {' -> '.join(chain)}\n{detail}"
     return Result(mod, status, detail[:DIAGNOSTIC_LIMIT])
@@ -322,7 +344,7 @@ class Launcher:
         result = read_json(self.home / "versions" / match[1] / "native-mods.json")
         if result.get("horizon") != nightly.commit:
             raise AuditError("native-build selected a different SDK")
-        if left := left_out_result(mod, result.get("left_out", [])):
+        if left := left_out_result(mod, result.get("left_out", []), build_log):
             return left
         if mod not in {entry["id"] for entry in result["mods"]}:
             raise AuditError("the selected native build did not account for the package")
