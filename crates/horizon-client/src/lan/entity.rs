@@ -4114,7 +4114,13 @@ mod tests {
         let mut a = Clients::new();
         let mut b = Clients::new();
 
-        for (x, tracking) in [(0.0, true), (240.0, false), (0.0, true)] {
+        let both_cells = [(-2, 0), (2, 0)];
+        for (x, tracking, verified) in [
+            (0.0, true, &[][..]),
+            (0.0, true, &both_cells[..]),
+            (240.0, false, &[][..]),
+            (0.0, true, &[][..]),
+        ] {
             a.positions[0][0] = x;
             b.positions[0][0] = x;
             a.moved[0] = true;
@@ -4122,6 +4128,11 @@ mod tests {
             a.tick(&mut small, &near);
             b.tick(&mut large, &spread);
             assert_eq!(b.out, a.out);
+            for clients in [&a, &b] {
+                let mut cells: Vec<_> = clients.trackers[0].verified.keys().copied().collect();
+                cells.sort_unstable();
+                assert_eq!(cells, verified, "verified cells at x={x}");
+            }
             for entity in near {
                 assert_eq!(b.trackers[0].is_tracking(entity.id), tracking);
             }
