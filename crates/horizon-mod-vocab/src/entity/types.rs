@@ -1239,8 +1239,8 @@ impl PlayerRef {
     }
     /// Side: server.
     /// Entity boxes intersected by the player's view ray, nearest first, up to
-    /// `distance` blocks from their eyes. Block outlines and the world border stop
-    /// the ray, and fluids are ignored. The player is excluded. Candidates follow
+    /// `distance` blocks from their eyes. Block outlines stop the ray, and fluids
+    /// are ignored. The player is excluded. Candidates follow
     /// [`LevelRef::ray_trace_entities`]; callers can filter the returned hits for
     /// their own targeting rules.
     ///
