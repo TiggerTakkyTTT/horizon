@@ -245,7 +245,7 @@ mod tests {
             view_distance: distance,
             chunks: Box::leak(Box::new(FxHashSet::default())),
             sources: None,
-            tracker: Box::leak(Box::new(Default::default())),
+            tracker: Box::leak(Box::default()),
             out: Box::leak(Box::new(Vec::new())),
             gone: None,
         }
