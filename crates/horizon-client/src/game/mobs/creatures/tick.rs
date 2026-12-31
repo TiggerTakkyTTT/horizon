@@ -462,8 +462,9 @@ impl Game<'_> {
         {
             // A set: a scan of every mob for each binding is quadratic, and a
             // server's loaded mobs run into the thousands.
-            let live: horizon_client::fast_hash::FxHashSet<u32> =
-                mobs.iter().map(|m| m.id).collect();
+            let live = &mut self.creatures.live_ids;
+            live.clear();
+            live.extend(mobs.iter().map(|m| m.id));
             bindings.retain(|id, _| live.contains(id));
             host.mob_players = bindings;
         }
@@ -598,18 +599,21 @@ impl Game<'_> {
         // so rebuild when its callback changes the list.
         // No death means no callback or membership lookup needs the live set.
         if !dead.is_empty() {
-            let mut live: horizon_client::fast_hash::FxHashSet<u32> =
-                self.mobs.iter().map(|m| m.id).collect();
+            let mut live = std::mem::take(&mut self.creatures.live_ids);
+            live.clear();
+            live.extend(self.mobs.iter().map(|m| m.id));
             for m in dead {
                 let before = self.mobs.len();
                 self.mob_died(&m);
                 if self.mobs.len() != before {
-                    live = self.mobs.iter().map(|m| m.id).collect();
+                    live.clear();
+                    live.extend(self.mobs.iter().map(|m| m.id));
                 }
                 if !live.contains(&m.id) {
                     self.last_hurt_by_player.remove(&m.id);
                 }
             }
+            self.creatures.live_ids = live;
         }
         let mut fuse_corpses = Vec::new();
         for mut m in corpses {
