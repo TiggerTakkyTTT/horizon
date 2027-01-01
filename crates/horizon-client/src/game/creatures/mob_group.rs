@@ -204,13 +204,29 @@ impl<M: MobSlot> Group<M> {
     ) {
         // A panic in a turn still lets the other groups finish (the threads' join passes it on).
         let _done = self.random.lane_done();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.run_turns(turns, shared, foreign);
+        }));
+        // Publish even a partial turn's draws before LaneDone wakes later lanes.
+        self.random.finish_lane();
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    fn run_turns(
+        &mut self,
+        turns: &mut Turns,
+        shared: &Shared,
+        foreign: Option<&super::mob_islands::Foreign>,
+    ) {
         // A cloud that joined before a mob keeps the tick serial (`Islands::plan`), and the
         // serial loop gives its doses (`Game::run_cloud_doses`); no group has one to give.
         for i in 0..self.mobs.len() {
             let at = self.at(i);
             self.random.begin_item(at);
             #[cfg(test)]
-            super::mob_islands::inject_turn_failure(at);
+            super::mob_islands::inject_turn_failure(at, &mut self.random);
             if let Some(foreign) = foreign {
                 foreign.reader.set(at);
             }
@@ -234,7 +250,6 @@ impl<M: MobSlot> Group<M> {
             }
             self.random.end_item();
         }
-        self.random.finish_lane();
     }
 
     /// Mob `i`'s turn: whether its chunk is loaded and ticking is decided now, as the serial

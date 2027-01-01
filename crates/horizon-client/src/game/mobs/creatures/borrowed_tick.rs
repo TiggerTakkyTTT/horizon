@@ -268,7 +268,14 @@ impl Game<'_> {
                 } else {
                     mob_islands::MIN_TICKING
                 };
+                #[cfg(feature = "state-digest")]
+                let capturing = self.state_dispatch.is_some();
+                #[cfg(not(feature = "state-digest"))]
+                let capturing = false;
+                // Only the host records dispatches and accounts for both sides of capped pushes.
                 if cursor == 0
+                    && !capturing
+                    && horizon_client::mobs::max_collisions() == 0
                     && !pass.resume.active
                     && pass.retried_rider.is_none()
                     && pass.pre_done_for.is_none()
@@ -291,6 +298,11 @@ impl Game<'_> {
                             || m.extra.mount.is_some()
                             || m.extra.rider.is_some()
                             || m.species() == Species::Mannequin
+                            // Teleporting consumption resets the host's sculk step baseline.
+                            || (m.species() == Species::Fox
+                                && loan.base.items.is_some_and(|items| {
+                                    mob_islands::teleport_consumable(m, items).is_some()
+                                }))
                             || pass.template_ticks.hears(&m.kind)
                     })
                 {

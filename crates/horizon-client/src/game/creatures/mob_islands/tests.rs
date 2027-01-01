@@ -39,7 +39,7 @@ fn startup_and_turn_failures_release_lanes_and_preserve_payload() {
                     .unwrap();
             }
             let mobs: Vec<Mob> = std::mem::take(&mut game.mobs).to_vec();
-            let snapshot = mobs.iter().map(|m| m.seen(None, game.items())).collect();
+            let snapshot: Vec<_> = mobs.iter().map(|m| m.seen(None, game.items())).collect();
             let base = game.mob_world_base(&[]);
             let players = super::super::super::natural_spawning::NearestPlayers::new(&[]);
             let nearest = super::super::prep::MobsNearest::new(&players, &mobs, false);
@@ -70,6 +70,25 @@ fn startup_and_turn_failures_release_lanes_and_preserve_payload() {
                 path_changes: &[],
                 guest_ids: &[],
             };
+            if at == FailAt::Turn {
+                use horizon_core::random::RandomSource;
+                let mut expected = start.random.clone();
+                expected.next_long();
+                let draws = OrderedDraws::new(&start.random, 2);
+                let mut later = draws.lane(1);
+                later.begin_item(1);
+                let mut first = start.clone();
+                first.random = LevelRandom::for_level(draws.lane(0));
+                let mut group = Group::new(mobs.clone(), snapshot.clone(), first);
+                FAIL_TURN.with(|f| f.set(Some(0)));
+                let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    group.run(&mut turns, &shared, None);
+                }));
+                FAIL_TURN.with(|f| f.set(None));
+                assert!(failed.is_err());
+                assert_eq!(later.next_long(), expected.next_long());
+                later.finish_lane();
+            }
             FAIL_THREADS.with(|f| {
                 *f.borrow_mut() = Some(FailThreads {
                     at,
@@ -1182,7 +1201,7 @@ fn a_fox_eating_chorus_fruit_joins_the_herd_below() {
     fox.ai.target = None;
     fox.extra.ints[1] = 600;
     let groups = grouped_as_serial(&mut game, 1, "fox", |_| {});
-    assert_eq!(groups, groups_for(3));
+    assert_eq!(groups, 0, "teleporting consumption requires the host");
     let fox = &game.mobs[0];
     assert!(
         fox.position.y < 100.0 && fox.extra.main_hand_id().is_none(),
@@ -1255,11 +1274,32 @@ fn islands_are_packed_into_the_lightest_group() {
     assert_eq!(of[200], of[300], "both small herds fill the lighter group");
 }
 
+// The ordered helper pool is process-wide. Concurrent tests can reserve it and
+// silently force the serial fallback, bypassing the failure being exercised.
+fn isolated_recovery(test: &str) -> bool {
+    let name = format!("game::creatures::mob_islands::tests::{test}");
+    if std::env::var("HORIZON_RECOVERY_TEST").as_deref() == Ok(name.as_str()) {
+        return false;
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--ignored", "--test-threads=1"])
+        .env("HORIZON_RECOVERY_TEST", &name)
+        .env("HORIZON_WORKER_THREADS", "8")
+        .env("HORIZON_PARALLEL_TICK", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "{name} failed in isolation");
+    true
+}
+
 /// An island turn panic must restore the owning mob list, level random, and
 /// pending outputs via `dispatch_panic` before unwinding.
 #[test]
 #[ignore = "daily"]
 fn island_turn_panic_restores_borrowed_pass_before_unwind() {
+    if isolated_recovery("island_turn_panic_restores_borrowed_pass_before_unwind") {
+        return;
+    }
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -1319,6 +1359,9 @@ fn island_turn_panic_restores_borrowed_pass_before_unwind() {
 #[test]
 #[ignore = "daily"]
 fn verify_serial_turn_panic_restores_borrowed_pass_before_unwind() {
+    if isolated_recovery("verify_serial_turn_panic_restores_borrowed_pass_before_unwind") {
+        return;
+    }
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {

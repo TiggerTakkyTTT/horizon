@@ -93,8 +93,10 @@ struct FailThreads {
 }
 
 #[cfg(test)]
-pub(super) fn inject_turn_failure(at: usize) {
+pub(super) fn inject_turn_failure(at: usize, random: &mut LevelRandom) {
     if FAIL_TURN.with(Cell::get) == Some(at) {
+        use horizon_core::random::RandomSource;
+        random.next_long();
         panic!("injected mob turn failure");
     }
 }
@@ -654,7 +656,7 @@ fn jump(species: Species) -> f64 {
 /// always one of them), whatever its species: a mob that finishes eating one (`Fox.aiStep` today)
 /// lands within half of it on each axis, then drops to the ground. None when it holds none; a
 /// diameter that isn't finite is returned as it is, and keeps the tick serial.
-fn teleport_consumable(m: &Mob, items: &horizon_client::items::Items) -> Option<f64> {
+pub(super) fn teleport_consumable(m: &Mob, items: &horizon_client::items::Items) -> Option<f64> {
     use horizon_items::equipment::{MAINHAND, OFFHAND};
     [MAINHAND, OFFHAND]
         .into_iter()

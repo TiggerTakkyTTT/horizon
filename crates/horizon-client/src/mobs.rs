@@ -70,6 +70,7 @@ pub mod nautilus;
 pub mod neutral_anger;
 pub use mob_slot::{MobSlot, position_by_id};
 mod push;
+pub use push::max_collisions;
 mod type_attributes;
 pub use neutral_anger::{
     adopt_anger_end, anger_left, finish_load_anger, persistent_anger, resume_anger,
