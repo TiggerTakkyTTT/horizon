@@ -12,8 +12,8 @@
 #[derive(Default)]
 pub(super) struct SpawnScratch {
     pub(super) candidates: Vec<(i32, i32)>,
-    /// Nearby-player indices cached while immutable spawn inputs are prepared on helpers.
-    local_players: Vec<Vec<usize>>,
+    /// Reusable player lists and initial local cap decisions for each candidate.
+    local_caps: Vec<spawn_selection::PreparedLocalCaps>,
     /// `DistanceManager.naturalSpawnChunkCounter`: the chunks within 8 of a
     /// player's chunk, in the order `getSpawnCandidateChunks` hands them out.
     tracker: SpawnChunkTracker,
@@ -346,7 +346,7 @@ fn skip_spectators(players: &mut Vec<LevelPlayer>, spectators_generate_chunks: b
 struct Candidate<'w, 's> {
     key: (i32, i32),
     column: Option<&'w Chunk>,
-    players: &'s mut Vec<usize>,
+    caps: &'s mut spawn_selection::PreparedLocalCaps,
 }
 
 /// Prepare immutable checks without changing random draws, live cap checks, or entity additions.
@@ -354,22 +354,23 @@ fn prepare_candidates<'w, 's>(
     level: &GameLevel<'w, '_>,
     state: &SpawnState,
     candidates: &[(i32, i32)],
-    lists: &'s mut Vec<Vec<usize>>,
+    categories: &[Category],
+    lists: &'s mut Vec<spawn_selection::PreparedLocalCaps>,
 ) -> Vec<Candidate<'w, 's>> {
     let lanes = horizon_client::parallel::lanes();
     if candidates.len() < 128 || lanes < 2 {
         return Vec::new();
     }
     if lists.len() < candidates.len() {
-        lists.resize_with(candidates.len(), Vec::new);
+        lists.resize_with(candidates.len(), Default::default);
     }
     let mut rows: Vec<_> = candidates
         .iter()
         .zip(lists)
-        .map(|(&key, players)| Candidate {
+        .map(|(&key, caps)| Candidate {
             key,
             column: None,
-            players,
+            caps,
         })
         .collect();
     let (chunks, border) = (&level.w.world.chunks, level.host.border);
@@ -387,7 +388,7 @@ fn prepare_candidates<'w, 's>(
                     )
             });
             if row.column.is_some() {
-                state.collect_local_players(row.key, row.players);
+                row.caps.prepare(state, row.key, categories);
             }
         }
     });

@@ -638,7 +638,8 @@ impl<'a> Game<'a> {
                                 &level,
                                 &s,
                                 &scratch.candidates,
-                                &mut scratch.local_players,
+                                &categories,
+                                &mut scratch.local_caps,
                             );
                         }
                         state.insert(s)
@@ -675,14 +676,14 @@ impl<'a> Game<'a> {
                             if categories.is_empty() {
                                 return;
                             }
-                            let players = match rows.next() {
+                            let caps = match rows.next() {
                                 Some(row) => {
                                     debug_assert_eq!(row.key, chunk);
                                     if row.column.is_none() {
                                         return;
                                     }
                                     level.last_chunk.set(Some((chunk, row.column)));
-                                    Some(row.players.as_slice())
+                                    Some(&*row.caps)
                                 }
                                 None if !level.can_spawn_in_chunk(chunk.0, chunk.1) => return,
                                 None => None,
@@ -696,12 +697,12 @@ impl<'a> Game<'a> {
                                     spawned
                                 };
                             horizon_threads::work::set_chunk(chunk.0, chunk.1);
-                            spawn_selection::spawn_for_chunk_with_players(
+                            spawn_selection::spawn_for_chunk_with_caps(
                                 &level,
                                 rng,
                                 state,
                                 &categories,
-                                (chunk, players),
+                                (chunk, caps),
                                 &mut spawn,
                                 &mut |_| {},
                             );
