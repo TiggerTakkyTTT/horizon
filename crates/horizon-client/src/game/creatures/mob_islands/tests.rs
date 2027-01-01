@@ -1073,6 +1073,27 @@ fn a_pet_teleports_to_its_owner_while_a_far_herd_ticks_apart() {
             pet.position
         );
     }
+    // A guest handed to another region is still in the level but has no turn view.
+    crate::game::native_guest_turn_tests::with_guests(|host| {
+        host.lan.as_ref().unwrap().hub.publish_roster();
+        let _kit = host.take_player_kit(12, host.dim).unwrap();
+        host.lan.as_mut().unwrap().hub.away.insert(12);
+        game.lan = host.lan.take();
+        let owner = horizon_client::lan::playerdata::uuid_ints(12);
+        assert!(game.player_in_level(owner));
+        game.mobs = herds.clone();
+        game.reset_entity_residency();
+        game.spawn_mob("minecraft:wolf", [12.5, 65.0, 12.5], true, SpawnSite::Plain)
+            .unwrap();
+        let pet = game.mobs.last_mut().unwrap();
+        horizon_client::mobs::tame::set_tame(pet, true);
+        pet.extra.owner = Some(owner);
+        pet.on_ground = true;
+        let groups = grouped_as_serial(&mut game, 4, "owner in another region", |_| {});
+        assert!(groups > 1);
+        assert!(!game.mobs.last().unwrap().extra.sitting_pose);
+        host.lan = game.lan.take();
+    });
 }
 
 /// With the villagers on their own random (`parallel::villagers_own_random`), villagers in one

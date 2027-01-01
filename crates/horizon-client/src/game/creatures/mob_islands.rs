@@ -502,7 +502,21 @@ impl Islands<'_> {
         let rebuild = super::prep::hookless(turns.base);
         let (nearest, single_player, difficulty) =
             (turns.nearest, turns.single_player, turns.difficulty);
-        let lookup = LoopLookup(self.uuid);
+        // Only the host may consult the live roster. Snapshot the owners the
+        // groups can ask about, including players absent from the tick views.
+        let mut present = FxHashSet::default();
+        if let Some(host) = turns.base.who_lookup {
+            for owner in groups
+                .iter()
+                .flat_map(|g| &g.mobs)
+                .filter_map(|m| m.extra.owner)
+            {
+                if !present.contains(&owner) && host.player_in_level(owner) {
+                    present.insert(owner);
+                }
+            }
+        }
+        let lookup = LoopLookup(self.uuid, present);
         let canceled = turns.canceled;
         let sampling = super::super::tick_profile::sampling();
         let run = |g: &mut Group<&mut Mob>, ticking: Box<dyn Fn(i32, i32) -> bool + Send>| {
@@ -1477,8 +1491,12 @@ impl ForeignSeen for Foreign<'_> {
 
 /// `Game::who_by_uuid` while the mob loop runs: the game's mob list is taken for the loop, so only
 /// the host's own player answers.
-struct LoopLookup(Option<[i32; 4]>);
+struct LoopLookup(Option<[i32; 4]>, FxHashSet<[i32; 4]>);
 impl WhoLookup for LoopLookup {
+    fn player_in_level(&self, uuid: [i32; 4]) -> bool {
+        self.1.contains(&uuid)
+    }
+
     fn who_by_uuid(&self, uuid: [i32; 4]) -> Option<Who> {
         (self.0 == Some(uuid)).then_some(Who::Player)
     }

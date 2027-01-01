@@ -151,6 +151,18 @@ serial: `unbounded_state` (a mob's position or velocity is not finite), `unbound
 `.largest_island` hold what the last plan that got that far found. Read them with
 `horizon-perf query series` on the capture.
 
+## Cost of ordered draws
+
+The villagers were not the only mobs that draw every tick. A fish that leads a school rolls one
+in 200 on the level random on every tick (`aquatic::school_tick`), a parrot one in 400, and the
+brains of the other mobs draw their durations. Each of those draws is a barrier across the lanes:
+the mob waits until every lane has passed its place in the list. The official server's capture of
+2026-11-13 (50 players, 4 cores, about 2,500 mobs ticking) shows what that cost: 131 salmon took
+76 µs a turn and two parrots 540 µs, against 5 µs for a zombie, nearly all of it waiting, the
+process used 1.4 cores, and the loop took as long as the serial one.
+
+The ordered stream preserves vanilla draw order. A separated-herd speedup does not establish a gain on a server with frequent draws.
+
 ## Native mods and the profiler
 
 What a mod can run in a mob's turn: the hooks of its tick, `native_living_change_target`,
