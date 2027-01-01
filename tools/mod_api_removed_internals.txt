@@ -3664,6 +3664,7 @@ horizon_client::game::creatures::mob_group::Shared  kind=struct  cfg=feature = "
 horizon_client::game::creatures::mob_islands::Islands<'_>::plan  kind=method  cfg=feature = "upstream-parallel-mobs"  #25996
 horizon_client::game::creatures::mob_islands::Islands<'_>::run  kind=method  cfg=feature = "upstream-parallel-mobs"  #25996
 horizon_client::game::creatures::mob_islands::Islands<'_>::run_threads  kind=method  cfg=feature = "upstream-parallel-mobs"  #25996
+horizon_client::game::creatures::mob_islands::LoopLookup  kind=struct  cfg=feature = "upstream-parallel-mobs"  #25996
 horizon_client::game::creatures::mob_islands::Verdict  kind=enum  cfg=feature = "upstream-parallel-mobs"  #25996
 horizon_client::game::creatures::prep::Game<'_>::prepare_mobs  kind=method  cfg=feature = "upstream-parallel-mobs"  #25996
 horizon_client::game::natural_spawning::parallel::lanes_for  kind=fn  cfg=feature = "upstream-parallel-mobs"  #25996
