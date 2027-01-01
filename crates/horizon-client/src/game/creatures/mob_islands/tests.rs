@@ -784,9 +784,13 @@ fn islands_tick_their_mobs_as_one_thread_does() {
         (game.mobs, game.world.random, game.died) = (mobs.clone(), random.clone(), died.clone());
         LANES.with(|l| l.set(Some(lanes)));
         RAN.with(|r| r.set(0));
+        let mut samples = Vec::new();
         let tick = || {
             for _ in 0..20 {
+                RAN.with(|r| r.set(0));
+                let start = std::time::Instant::now();
                 game.tick_creature_entities().unwrap();
+                samples.push((start.elapsed(), RAN.with(Cell::get)));
             }
         };
         if lanes == 1 {
@@ -796,6 +800,12 @@ fn islands_tick_their_mobs_as_one_thread_does() {
             horizon_client::random_source::replay_seeds(Arc::clone(seeds), tick);
             assert!(seeds.complete(), "the same new RNGs were created");
         }
+        let shared = samples.iter().filter(|(_, groups)| *groups > 1).count();
+        samples.sort_unstable();
+        eprintln!(
+            "330 mobs, {lanes} lanes, {shared}/20 grouped ticks, median {:?}, max {:?}",
+            samples[9].0, samples[19].0
+        );
         // `section_seq`'s counter runs on across the runs (see `difference`).
         let left: Vec<String> = game
             .mobs
