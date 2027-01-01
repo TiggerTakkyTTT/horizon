@@ -281,10 +281,8 @@ impl Game<'_> {
                     && pass.pre_done_for.is_none()
                     && matches!(pass.filter, super::MobTickFilter::All)
                     && pass.slots.positions.is_none()
-                    && mobs.len() >= island_minimum
-                    && mob_islands::lanes() > 1
+                    && mob_islands::can_plan(mobs.len(), island_minimum)
                     && despawn_bots.is_none()
-                    && !mob_islands::mods_hook_turns()
                     && !pass.round.listening()
                     && !pass.round.has_each()
                     && blocked.is_empty()
@@ -298,11 +296,9 @@ impl Game<'_> {
                             || m.extra.mount.is_some()
                             || m.extra.rider.is_some()
                             || m.species() == Species::Mannequin
-                            // Teleporting consumption resets the host's sculk step baseline.
-                            || (m.species() == Species::Fox
-                                && loan.base.items.is_some_and(|items| {
-                                    mob_islands::teleport_consumable(m, items).is_some()
-                                }))
+                            // A fox can post an eat vibration before the next mob's turn,
+                            // even when its meal has no teleport effect.
+                            || (m.species() == Species::Fox && m.extra.main_hand_stack().is_some())
                             || pass.template_ticks.hears(&m.kind)
                     })
                 {
@@ -328,10 +324,7 @@ impl Game<'_> {
                         &turns,
                         pass.views.guests,
                     );
-                    if let Some(plan) = plan
-                        && let Some(phase) =
-                            horizon_client::parallel::OrderedPhase::reserve(plan.groups.len())
-                    {
+                    if let Some((plan, phase)) = plan {
                         use mob_group::Prepared;
                         let mut prepared = Vec::with_capacity(mobs.len());
                         for mob in &mobs {

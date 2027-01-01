@@ -193,6 +193,23 @@ pub(super) struct Islands<'t> {
     pub ticking: &'t dyn Fn() -> Box<dyn Fn(i32, i32) -> bool + Send>,
 }
 
+/// Check cheap cutoffs before building the borrowed turn context.
+pub(super) fn can_plan(count: usize, minimum: usize) -> bool {
+    let verdict = if count < minimum {
+        Verdict::FewMobs
+    } else if lanes() < 2 {
+        Verdict::OneLane
+    } else if mods_hook_turns() {
+        Verdict::ModsHookTurns
+    } else if horizon_client::random_source::repeating_per_thread() {
+        Verdict::RepeatingSeeds
+    } else {
+        return true;
+    };
+    verdict.record(&Census::default());
+    false
+}
+
 impl Islands<'_> {
     /// The groups this tick's mobs run in; None when the loop runs serially.
     pub(super) fn plan(
@@ -201,23 +218,8 @@ impl Islands<'_> {
         snapshot: &[Seen],
         turns: &Turns,
         guests: &super::super::lan_mobs::GuestViews,
-    ) -> Option<Plan> {
+    ) -> Option<(Plan, horizon_client::parallel::OrderedPhase)> {
         let lanes = lanes();
-        let early = if lanes < 2 {
-            Some(Verdict::OneLane)
-        } else if mods_hook_turns() {
-            Some(Verdict::ModsHookTurns)
-        } else if mobs.len() < MIN_TICKING {
-            Some(Verdict::FewMobs)
-        } else if horizon_client::random_source::repeating_per_thread() {
-            Some(Verdict::RepeatingSeeds)
-        } else {
-            None
-        };
-        if let Some(verdict) = early {
-            verdict.record(&Census::default());
-            return None;
-        }
         // A cloud's dose between the mobs' turns reaches every mob in its box, whatever their island.
         if let Some((doses, _)) = &turns.doses
             && doses.between_turns(mobs)
@@ -260,8 +262,14 @@ impl Islands<'_> {
             let plan = islands_why(&list, lanes, &mut census);
             match plan {
                 Ok(plan) => {
+                    let Some(phase) =
+                        horizon_client::parallel::OrderedPhase::reserve(plan.groups.len())
+                    else {
+                        Verdict::HelpersUnavailable.record(&census);
+                        return None;
+                    };
                     Verdict::Grouped.record(&census);
-                    Some(plan)
+                    Some((plan, phase))
                 }
                 Err(verdict) => {
                     verdict.record(&census);
@@ -1158,6 +1166,7 @@ fn islands(reaches: &[Reach], lanes: usize) -> Option<Plan> {
 enum Verdict {
     /// The mobs ran in groups.
     Grouped,
+    HelpersUnavailable,
     /// One lane (a machine or `HORIZON_WORKER_THREADS` with fewer than two threads).
     OneLane,
     /// A native mod can run code in a mob's turn (`HORIZON_MOB_TURN`).
@@ -1190,6 +1199,7 @@ impl Verdict {
     fn label(self) -> &'static str {
         match self {
             Verdict::Grouped => "grouped",
+            Verdict::HelpersUnavailable => "helpers_unavailable",
             Verdict::OneLane => "one_lane",
             Verdict::ModsHookTurns => "mods_hook_turns",
             Verdict::FewMobs => "few_mobs",

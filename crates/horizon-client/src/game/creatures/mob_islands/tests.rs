@@ -1210,6 +1210,12 @@ fn a_fox_eating_chorus_fruit_joins_the_herd_below() {
     fox.velocity = Vec3::ZERO;
     fox.ai.target = None;
     fox.extra.ints[1] = 600;
+    let fruit = fox.clone();
+    fox.extra.set_main_hand(Some("minecraft:apple".into()));
+    let groups = grouped_as_serial(&mut game, 1, "ordinary fox meal", |_| {});
+    assert_eq!(groups, 0, "eat vibrations require the host");
+    assert!(game.mobs[0].extra.main_hand_id().is_none());
+    game.mobs[0] = fruit;
     let groups = grouped_as_serial(&mut game, 1, "fox", |_| {});
     assert_eq!(groups, 0, "teleporting consumption requires the host");
     let fox = &game.mobs[0];
@@ -1350,16 +1356,10 @@ fn island_turn_panic_restores_borrowed_pass_before_unwind() {
         mob_count,
         "owning mob list is restored instead of dropped"
     );
-    assert_ne!(
-        format!("{:?}", game.world.random),
-        format!(
-            "{:?}",
-            horizon_core::random::LevelRandom::for_level(horizon_core::random::LegacyRandom::new(
-                0
-            ))
-        ),
-        "lent level random is restored instead of leaving placeholder seed 0"
-    );
+    use horizon_core::random::RandomSource;
+    let mut expected = horizon_core::random::LegacyRandom::new(42);
+    expected.next_long();
+    assert_eq!(game.world.random.next_long(), expected.next_long());
     game.tick_creature_entities()
         .expect("a subsequent tick runs cleanly after recovery");
 }

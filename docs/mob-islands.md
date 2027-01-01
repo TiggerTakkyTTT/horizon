@@ -143,7 +143,7 @@ the turn loop serial. Hooks, passengers, interleaved potion doses and resumed pa
 ## Why a tick ran serially
 
 A capture (`horizon-ctl profile`, `/profiler`) counts every tick of the loop under `mob_islands.ticks`, labelled
-`verdict`: `grouped`, or the rule that kept the tick serial: `one_lane`, `mods_hook_turns`, `few_mobs`
+`verdict`: `grouped`, or the rule that kept the tick serial: `helpers_unavailable`, `one_lane`, `mods_hook_turns`, `few_mobs`
 (under 64 mobs in a normal level, 512 in a region worker), `repeating_seeds`, `mod_effect`, `few_ticking`, `over_budget`, `one_island` (one island holds more than
 three quarters of the ticking mobs) and `one_group`, or one of four that say a reach has no finite bound, which keeps every mob of the level
 serial: `unbounded_state` (a mob's position or velocity is not finite), `unbounded_locomotion`,
@@ -218,7 +218,7 @@ Audited by grepping position writes, `teleport`, `set_pos` and `move_to` under `
 
 - Enderman and shulker teleports (`jump`) and the hurt-time teleports in `ai.rs`: margins.
 - `tame::teleport_to_owner`: the owner's destination box above.
-- Teleporting meals: the consumable reach above.
+- Foxes holding an item stay serial so eating vibrations precede later turns and teleports reset the step baseline.
 - Motion: `travel`, vex `noPhysics` travel, turtle and bat adjustments: the velocity reach and
   the locomotion bound.
 - Villager `start_sleeping`/`stop_sleeping` and the first-tick bed position: the villager claim box
