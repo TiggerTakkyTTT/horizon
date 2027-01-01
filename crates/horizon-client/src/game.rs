@@ -964,12 +964,15 @@ pub(super) fn armor_slot(index: usize) -> horizon_core::equipment_slot::Equipmen
 
 pub use resource_tables::UiResources;
 
+type RegistryRead = std::sync::Mutex<Option<std::thread::JoinHandle<functions::PreparedFiles>>>;
+
 /// What a resource pack reload replaces (`Minecraft.reloadResourcePacks`):
 /// block models and sprites with their meshing tables, item models,
 /// translations and the textures read on the CPU. Each game holds its own;
 /// cloning shares the loaded data.
 #[derive(Clone)]
 pub struct PackResources {
+    registry_read: Option<Arc<RegistryRead>>,
     source: horizon_assets::resource_source::ResourceSource,
     data_source: horizon_assets::resource_source::ResourceSource,
     data_changes: horizon_assets::resource_source::ResourceSource,

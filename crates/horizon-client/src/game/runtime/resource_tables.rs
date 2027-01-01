@@ -363,6 +363,7 @@ impl PackResources {
                 renderer
             },
             source: root.source().clone(),
+            registry_read: None,
             data_source: root.data().clone(),
             data_changes: root.data_changes().clone(),
             additional_data: Arc::from([]),
