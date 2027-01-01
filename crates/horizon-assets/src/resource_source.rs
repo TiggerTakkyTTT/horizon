@@ -843,6 +843,9 @@ impl ResourceSource {
     /// The mod an index's file belongs to, when its builder said ([`Resource::owned_by`]).
     pub fn owner_of(&self, name: &str) -> Option<&str> {
         match self.0.as_ref() {
+            Storage::OnlyPrefix { source, prefix } if name.starts_with(prefix) => {
+                source.owner_of(name)
+            }
             Storage::Index { files, .. } => files.get(name)?.1.as_deref(),
             _ => None,
         }
@@ -1815,6 +1818,18 @@ mod tests {
                 b"rt_x".to_vec(),
             ]
         );
+    }
+
+    #[test]
+    fn only_prefix_preserves_ownership_of_visible_files() {
+        let file = || Resource::bytes(vec![]).owned_by(Arc::from("demo"));
+        let source = ResourceSource::indexed(BTreeMap::from([
+            ("data/demo/recipe/a.json".into(), file()),
+            ("assets/demo/lang/en_us.json".into(), file()),
+        ]));
+        let scoped = source.only_prefix("data/");
+        assert_eq!(scoped.owner_of("data/demo/recipe/a.json"), Some("demo"));
+        assert_eq!(scoped.owner_of("assets/demo/lang/en_us.json"), None);
     }
 
     #[test]
