@@ -451,7 +451,7 @@ pub(super) fn gameplay_tables(
     occlusion: &SharedOcclusion,
 ) -> std::result::Result<GameplayTables, String> {
     // Load block-facts-independent motion inputs (`movement-properties.nbt`,
-    // `attributes.json`, `block-tags.json`, landing, health) concurrently with
+    // `attributes.json`, `block-tags.json`) concurrently with
     // `BlockFacts` so `core.motion` does not serialize behind `core.block_facts`.
     let (facts, behaviour_sources, behaviours_read, pre_motion) = std::thread::scope(|scope| {
         let pre_motion = Step::spawn(scope, parallel, "motion-pre", || {
@@ -460,7 +460,8 @@ pub(super) fn gameplay_tables(
                     .map_err(|e| e.to_string())?;
                 let conditions =
                     horizon_world::conditions::LoadConditions::new(inventory.server_ids());
-                MotionResources::load_pre_facts(root, assets, &conditions)
+                MotionResources::load_pre_facts(root, assets)
+                    .map(|pre| (pre, conditions))
                     .map_err(|e| e.to_string())
             })
         });
@@ -513,7 +514,9 @@ pub(super) fn gameplay_tables(
             .map_err(|e| e.to_string())
         });
         let motion = startup::time("core.motion", || {
-            let mut motion = MotionResources::finish_with_facts(pre_motion, assets, &facts)?;
+            let (pre, conditions) = pre_motion;
+            let mut motion =
+                MotionResources::finish_with_facts(pre, root, assets, &facts, &conditions)?;
             // arismoko/horizon#812: the attribute types mods declare come first, appended
             // after every vanilla attribute in the sorted catalog order, so
             // the rows below may name a mod's own new attribute and the

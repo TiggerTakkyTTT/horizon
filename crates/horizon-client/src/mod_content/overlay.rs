@@ -556,12 +556,12 @@ pub fn resolved_resources(
     let base_source = ResourceSource::directory(base.to_path_buf());
     let loaded = load_layers(jar_store, mods)?;
     // Fast path when no content mods or generated overlay files are active:
-    // avoid eagerly walking every file under `data/` into an in-memory map.
+    // keep only the names, without a forwarding resource per file.
     if loaded.is_empty() && prepared == base {
         horizon_mod_package::skipped_data::clear();
         let assets = crate::packs::resources(base_source.clone(), &[])?;
         return Ok(ResourceRoot::new(prepared, cache, assets).with_data(
-            base_source.only_prefix("data/"),
+            base_source.snapshot_prefix("data/"),
             ResourceSource::indexed(BTreeMap::new()),
         ));
     }
