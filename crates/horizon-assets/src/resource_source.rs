@@ -74,11 +74,6 @@ enum Storage {
         source: ResourceSource,
         prefix: String,
     },
-    /// Freeze membership for this generation, but keep reads on the original source.
-    Names {
-        source: ResourceSource,
-        names: BTreeSet<String>,
-    },
     /// Resolved files, optional shadowed lower-pack copies for files overridden
     /// across multiple packs in this index (lowest priority first), optional
     /// unmerged top-pack raw copies when `files` holds synthesized merged bytes,
@@ -244,7 +239,6 @@ impl std::fmt::Debug for ResourceSource {
             #[cfg(not(target_arch = "wasm32"))]
             Storage::Archive(_) => "Archive",
             Storage::Prefix { .. } => "Prefix",
-            Storage::Names { .. } => "Names",
             Storage::Index { .. } => "Index",
             Storage::Overlaid(_) => "Overlaid",
         };
@@ -663,14 +657,6 @@ impl ResourceSource {
             prefix: format!("{directory}/"),
         })))
     }
-    /// Snapshot the names under a prefix without copying file contents or
-    /// building a separate forwarding resource for every file.
-    pub fn snapshot_prefix(&self, prefix: &str) -> Self {
-        Self(Arc::new(Storage::Names {
-            source: self.clone(),
-            names: self.list(prefix).into_iter().collect(),
-        }))
-    }
     pub fn read(&self, name: &str) -> io::Result<Vec<u8>> {
         if !stays_inside(name) {
             return Err(io::Error::new(
@@ -683,13 +669,6 @@ impl ResourceSource {
             #[cfg(not(target_arch = "wasm32"))]
             Storage::Archive(archive) => archive.read(name),
             Storage::Prefix { source, prefix } => source.read(&format!("{prefix}{name}")),
-            Storage::Names { source, names } => {
-                if names.contains(name) {
-                    source.read(name)
-                } else {
-                    Err(io::Error::new(io::ErrorKind::NotFound, name.to_owned()))
-                }
-            }
             Storage::Index { files, .. } => files
                 .get(name)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.to_owned()))?
@@ -711,10 +690,6 @@ impl ResourceSource {
             #[cfg(not(target_arch = "wasm32"))]
             Storage::Archive(_) => None,
             Storage::Prefix { source, prefix } => source.folder_of(&format!("{prefix}{name}")),
-            Storage::Names { source, names } => names
-                .contains(name)
-                .then(|| source.folder_of(name))
-                .flatten(),
             Storage::Index { files, .. } => match &files.get(name)?.0 {
                 ResourceStorage::File { source, name } => source.folder_of(name),
                 ResourceStorage::Bytes(_) | ResourceStorage::Merged(_) => None,
@@ -740,13 +715,6 @@ impl ResourceSource {
             Storage::Archive(archive) => archive.copy_to(name, out, budget).map(|_| ()),
             Storage::Prefix { source, prefix } => {
                 source.copy_to(&format!("{prefix}{name}"), out, budget)
-            }
-            Storage::Names { source, names } => {
-                if names.contains(name) {
-                    source.copy_to(name, out, budget)
-                } else {
-                    Err(io::Error::new(io::ErrorKind::NotFound, name.to_owned()))
-                }
             }
             Storage::Index { files, .. } => match &files
                 .get(name)
@@ -789,13 +757,6 @@ impl ResourceSource {
             #[cfg(not(target_arch = "wasm32"))]
             Storage::Archive(archive) => archive.read_head(name, max),
             Storage::Prefix { source, prefix } => source.read_head(&format!("{prefix}{name}"), max),
-            Storage::Names { source, names } => {
-                if names.contains(name) {
-                    source.read_head(name, max)
-                } else {
-                    Err(io::Error::new(io::ErrorKind::NotFound, name.to_owned()))
-                }
-            }
             Storage::Index { files, .. } => match &files
                 .get(name)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.to_owned()))?
@@ -828,7 +789,6 @@ impl ResourceSource {
             #[cfg(not(target_arch = "wasm32"))]
             Storage::Archive(archive) => archive.contains(name),
             Storage::Prefix { source, prefix } => source.contains(&format!("{prefix}{name}")),
-            Storage::Names { names, .. } => names.contains(name),
             Storage::Index { files, .. } => files.contains_key(name),
             Storage::Overlaid(stack) if !name.contains('/') => {
                 stack.last().is_some_and(|base| base.contains(name))
@@ -839,7 +799,6 @@ impl ResourceSource {
     /// The mod an index's file belongs to, when its builder said ([`Resource::owned_by`]).
     pub fn owner_of(&self, name: &str) -> Option<&str> {
         match self.0.as_ref() {
-            Storage::Names { source, names } if names.contains(name) => source.owner_of(name),
             Storage::Index { files, .. } => files.get(name)?.1.as_deref(),
             _ => None,
         }
@@ -866,13 +825,6 @@ impl ResourceSource {
             Storage::Archive(archive) => return archive.read_limited(name, max).map(Cow::Owned),
             Storage::Prefix { source, prefix } => {
                 return source.read_limited_cow(&format!("{prefix}{name}"), max);
-            }
-            Storage::Names { source, names } => {
-                return if names.contains(name) {
-                    source.read_limited_cow(name, max)
-                } else {
-                    Err(io::Error::new(io::ErrorKind::NotFound, name.to_owned()))
-                };
             }
             Storage::Index { files, .. } => {
                 return files
@@ -951,11 +903,6 @@ impl ResourceSource {
         match self.0.as_ref() {
             Storage::Prefix { source, prefix } => {
                 source.read_stack_into(&format!("{prefix}{name}"), max, out);
-            }
-            Storage::Names { source, names } => {
-                if names.contains(name) {
-                    source.read_stack_into(name, max, out);
-                }
             }
             Storage::Index {
                 files,
@@ -1037,12 +984,6 @@ impl ResourceSource {
                 })
                 .into_iter()
                 .filter_map(|name| name.strip_prefix(base).map(str::to_owned))
-                .collect(),
-            Storage::Names { names, .. } => names
-                .range(prefix.to_owned()..)
-                .take_while(|name| name.starts_with(prefix))
-                .filter(|name| matches(name))
-                .cloned()
                 .collect(),
             Storage::Index { files, .. } => files
                 .range(prefix.to_owned()..)
@@ -1131,10 +1072,6 @@ impl ResourceSource {
             Storage::Prefix { source, prefix } => {
                 source.file_fingerprint(&format!("{prefix}{name}"), archives)
             }
-            Storage::Names { source, names } => names
-                .contains(name)
-                .then(|| source.file_fingerprint(name, archives))
-                .flatten(),
             Storage::Index { files, .. } => files.get(name)?.fingerprint(archives),
             Storage::Overlaid(_) => self.layer_of(name)?.file_fingerprint(name, archives),
         }
@@ -1789,62 +1726,5 @@ mod tests {
                 b"rt_x".to_vec(),
             ]
         );
-    }
-
-    #[test]
-    fn snapshot_prefix_preserves_ownership_of_visible_files() {
-        let file = || Resource::bytes(vec![]).owned_by(Arc::from("demo"));
-        let source = ResourceSource::indexed(BTreeMap::from([
-            ("data/demo/recipe/a.json".into(), file()),
-            ("assets/demo/lang/en_us.json".into(), file()),
-        ]));
-        let scoped = source.snapshot_prefix("data/");
-        assert_eq!(scoped.owner_of("data/demo/recipe/a.json"), Some("demo"));
-        assert_eq!(scoped.owner_of("assets/demo/lang/en_us.json"), None);
-    }
-
-    #[test]
-    fn snapshot_prefix_freezes_membership() {
-        let dir = std::env::temp_dir().join(format!("horizon-only-prefix-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("data/minecraft/recipe")).unwrap();
-        fs::create_dir_all(dir.join("assets/minecraft/textures")).unwrap();
-        fs::write(dir.join("data/minecraft/recipe/a.json"), b"{}").unwrap();
-        fs::write(dir.join("assets/minecraft/textures/b.png"), b"png").unwrap();
-        fs::write(dir.join("pack.mcmeta"), b"{}").unwrap();
-
-        let scoped = ResourceSource::directory(dir.clone()).snapshot_prefix("data/");
-        assert_eq!(
-            scoped
-                .snapshot_prefix("data/minecraft/")
-                .list_under("data", &["recipe"]),
-            vec!["data/minecraft/recipe/a.json"]
-        );
-        let late = "data/minecraft/recipe/late.json";
-        fs::write(dir.join(late), b"{}").unwrap();
-        assert!(!scoped.contains(late));
-        assert!(scoped.read(late).is_err());
-        assert!(
-            ResourceSource::directory(dir.clone())
-                .snapshot_prefix("data/")
-                .contains(late)
-        );
-        assert!(scoped.contains("data/minecraft/recipe/a.json"));
-        assert!(!scoped.contains("assets/minecraft/textures/b.png"));
-        assert!(!scoped.contains("pack.mcmeta"));
-        assert_eq!(scoped.read("data/minecraft/recipe/a.json").unwrap(), b"{}");
-        assert!(scoped.read("pack.mcmeta").is_err());
-        assert_eq!(scoped.list(""), vec!["data/minecraft/recipe/a.json"]);
-        assert_eq!(scoped.list("assets/"), Vec::<String>::new());
-        assert_eq!(
-            scoped.list_under("data", &["recipe"]),
-            vec!["data/minecraft/recipe/a.json"]
-        );
-        assert_eq!(
-            scoped.list_under("assets", &["textures"]),
-            Vec::<String>::new()
-        );
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

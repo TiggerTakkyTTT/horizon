@@ -1025,21 +1025,6 @@ pub(super) fn load_resources_with_source(
     api_values::resolve_block_definitions(&assets.registry)?;
     mods::extend_poi_types(&assets.registry);
     mods::register_cauldron_fluid_contents(&assets.registry);
-    // Keep this read tied to this resource generation. A failed spawn
-    // falls back to the usual world preparation path.
-    let registry_read = if launch_world.is_some() && threads > 1 {
-        let source = resolved.data().clone();
-        horizon_guest_stack::builder()
-            .name("registry-files".into())
-            .spawn(move || {
-                startup::time("world.registry_files.preload", || {
-                    super::functions::PreparedFiles::read(&source)
-                })
-            })
-            .ok()
-    } else {
-        None
-    };
     let tables = Arc::new(startup::time("pack.mesh_tables", || {
         MeshTables::new(
             &assets,
@@ -1071,7 +1056,6 @@ pub(super) fn load_resources_with_source(
         !headless,
     );
     pack.additional_data = additional_data.into();
-    pack.registry_read = registry_read.map(|reader| Arc::new(std::sync::Mutex::new(Some(reader))));
     drop(pack_step);
     log::info!("load pack tables: {:.2}s", started.elapsed().as_secs_f32());
     progress.set(4);

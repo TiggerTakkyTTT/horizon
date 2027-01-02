@@ -145,31 +145,19 @@ impl WorldRequest {
             let loot = horizon_guest_stack::builder()
                 .spawn_scoped(scope, loot)
                 .expect("loot loader thread");
-            let preload = pack
-                .registry_read
-                .as_ref()
-                .and_then(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).take());
-            let read = || {
-                startup::time("world.registry_files", || {
-                    functions::PreparedFiles::read(&pack.data_source)
+            let registry_files = horizon_guest_stack::builder()
+                .spawn_scoped(scope, || {
+                    startup::time("world.registry_files", || {
+                        functions::PreparedFiles::read(&pack.data_source)
+                    })
                 })
-            };
-            let registry_files = preload.is_none().then(|| {
-                horizon_guest_stack::builder()
-                    .spawn_scoped(scope, read)
-                    .expect("registry file loader thread")
-            });
+                .expect("registry file loader thread");
             let prepared = self.prepare_world(res, pack, options, settings, upgrade);
             loot.join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            let registry_files = match registry_files {
-                Some(handle) => handle
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-                None => preload
-                    .and_then(|handle| handle.join().ok())
-                    .unwrap_or_else(read),
-            };
+            let registry_files = registry_files
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
             prepared.map(|prepared| PreparedWorld {
                 registry_files: Some(registry_files),
                 ..prepared
